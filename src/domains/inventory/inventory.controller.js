@@ -21,3 +21,7 @@ export {
   receiveTransfer,
   cancelTransfer,
 } from "./stockTransfer.controller.js";
+export {
+  exportInventory,
+  importInventory,
+} from "./inventoryB2B.controller.js";

@@ -14,6 +14,7 @@ router.post('/create', validate(createSaleBody), salesController.createSale);
 
 router.get('/invoices', salesController.getInvoices);
 router.get('/invoices/:id/pdf', salesController.getInvoicePDF);
+router.get('/invoices/:id/b2b-export', salesController.exportInvoiceB2B);
 router.post('/invoices/:id/send-whatsapp', salesController.sendInvoiceWhatsApp);
 router.get('/report/excel', salesController.downloadSalesExcel);
 router.get('/:id', salesController.getInvoiceById);

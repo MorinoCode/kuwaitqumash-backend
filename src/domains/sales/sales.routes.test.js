@@ -6,6 +6,7 @@ const routes = [
   ["post", "/create"],
   ["get", "/invoices"],
   ["get", "/invoices/:id/pdf"],
+  ["get", "/invoices/:id/b2b-export"],
   ["post", "/invoices/:id/send-whatsapp"],
   ["get", "/report/excel"],
   ["get", "/:id"],

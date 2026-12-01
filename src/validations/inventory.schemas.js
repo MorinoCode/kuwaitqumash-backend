@@ -81,3 +81,36 @@ export const createTransferBody = z
       .max(100),
   })
   .strict();
+
+export const importInventoryBody = z
+  .object({
+    branch_id: z.coerce.number().int().positive().optional().nullable(),
+    merge_by_sku: z.boolean().optional().default(true),
+    items: z
+      .array(
+        z
+          .object({
+            fabric_type: z.string().min(1).max(100).trim().optional().default('Fabric'),
+            item_name: z.string().max(255).trim().optional().nullable(),
+            item_name_ar: z.string().max(255).trim().optional().nullable(),
+            composition: z.string().max(150).trim().optional().nullable(),
+            pattern: z.string().max(100).trim().optional().nullable(),
+            color: z.string().max(100).trim().optional().nullable(),
+            country_of_origin: z.string().max(100).trim().optional().nullable(),
+            width_cm: z.coerce.number().min(0).optional().nullable(),
+            unit: unitEnum.optional().default('meter'),
+            roll_length_m: z.coerce.number().min(0).optional().nullable(),
+            length_m: z.coerce.number().positive(),
+            min_stock_level: z.coerce.number().min(0).optional().default(5),
+            cost_per_meter: z.coerce.number().min(0).optional().default(0),
+            price_per_meter: z.coerce.number().min(0).optional().default(0),
+            sku: z.string().max(64).trim().optional().nullable(),
+            description: z.string().max(5000).trim().optional().nullable(),
+            description_ar: z.string().max(5000).trim().optional().nullable(),
+          })
+          .strict(),
+      )
+      .min(1, 'At least one fabric item is required.')
+      .max(500),
+  })
+  .strict();

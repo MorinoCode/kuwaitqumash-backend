@@ -8,6 +8,7 @@ import {
   addItemBody,
   updateItemBody,
   createTransferBody,
+  importInventoryBody,
 } from '../../validations/inventory.schemas.js';
 
 const router = express.Router();
@@ -47,6 +48,17 @@ router.post('/transfers/:id/receive',
 router.post('/transfers/:id/cancel',
   restrictTo('store_owner', 'branch_manager', 'sales_man'),
   inventoryController.cancelTransfer
+);
+
+router.get('/export',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.exportInventory
+);
+
+router.post('/import',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  validate(importInventoryBody),
+  inventoryController.importInventory
 );
 
 router.post('/',

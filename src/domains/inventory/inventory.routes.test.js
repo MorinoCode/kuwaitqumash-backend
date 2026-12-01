@@ -11,6 +11,8 @@ const routes = [
   ["post", "/transfers"],
   ["post", "/transfers/:id/receive"],
   ["post", "/transfers/:id/cancel"],
+  ["get", "/export"],
+  ["post", "/import"],
   ["post", "/"],
   ["get", "/barcode/:barcode"],
   ["get", "/:id"],
