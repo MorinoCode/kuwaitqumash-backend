@@ -6,6 +6,8 @@ import Branch from "../domains/store/branch.model.js";
 import InventoryItem from "../domains/inventory/item.model.js";
 import CustomInventoryOption from "../domains/inventory/custom-option.model.js";
 import Customer from "../domains/customers/customer.model.js";
+import CustomerTag from "../domains/customers/customer-tag.model.js";
+import CustomerTagAssignment from "../domains/customers/customer-tag-assignment.model.js";
 import Invoice from "../domains/sales/invoice.model.js";
 import InvoiceItem from "../domains/sales/invoice-item.model.js";
 import InvoicePayment from "../domains/sales/payment.model.js";
@@ -43,6 +45,11 @@ export const createTenantSchema = async (tenantData, adminUserData) => {
       transaction: t,
     });
     await Customer.schema(schemaName).sync({ force: true, transaction: t });
+    await CustomerTag.schema(schemaName).sync({ force: true, transaction: t });
+    await CustomerTagAssignment.schema(schemaName).sync({
+      force: true,
+      transaction: t,
+    });
     await Invoice.schema(schemaName).sync({ force: true, transaction: t });
     await InvoiceItem.schema(schemaName).sync({ force: true, transaction: t });
     await InvoicePayment.schema(schemaName).sync({
@@ -184,6 +191,33 @@ export const ensureTenantMigrations = async (schema) => {
     await sequelize.query(
       `ALTER TABLE "${schema}".users
        ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0`
+    );
+    await sequelize.query(
+      `CREATE TABLE IF NOT EXISTS "${schema}".customer_tags (
+         id SERIAL PRIMARY KEY,
+         name VARCHAR(40) NOT NULL,
+         normalized_name VARCHAR(60) NOT NULL,
+         color VARCHAR(7) NOT NULL DEFAULT '#0ea5e9',
+         created_by INTEGER,
+         created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+         updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+       )`
+    );
+    await sequelize.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_tags_normalized_name
+       ON "${schema}".customer_tags (normalized_name)`
+    );
+    await sequelize.query(
+      `CREATE TABLE IF NOT EXISTS "${schema}".customer_tag_assignments (
+         customer_id INTEGER NOT NULL REFERENCES "${schema}".customers(id) ON DELETE CASCADE,
+         tag_id INTEGER NOT NULL REFERENCES "${schema}".customer_tags(id) ON DELETE CASCADE,
+         created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+         PRIMARY KEY (customer_id, tag_id)
+       )`
+    );
+    await sequelize.query(
+      `CREATE INDEX IF NOT EXISTS idx_customer_tag_assignments_tag_customer
+       ON "${schema}".customer_tag_assignments (tag_id, customer_id)`
     );
   } catch (error) {
     logger.warn("Tenant migration failed", {

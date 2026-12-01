@@ -37,6 +37,17 @@ const getIndexDefinitions = () => [
   },
   { name: "idx_customers_phone", table: "customers", columns: ["phone"] },
   { name: "idx_customers_type", table: "customers", columns: ["type"] },
+  {
+    name: "idx_customer_tags_normalized_name",
+    table: "customer_tags",
+    columns: ["normalized_name"],
+    unique: true,
+  },
+  {
+    name: "idx_customer_tag_assignments_tag_customer",
+    table: "customer_tag_assignments",
+    columns: ["tag_id", "customer_id"],
+  },
 
   { name: "idx_invoices_branch", table: "invoices", columns: ["branch_id"] },
   {

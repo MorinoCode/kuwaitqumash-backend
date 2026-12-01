@@ -15,6 +15,8 @@ import { ensureWhatsAppAuthTable } from "../src/utils/whatsappPgAuthState.js";
 import Branch from "../src/domains/store/branch.model.js";
 import User from "../src/domains/auth/user.model.js";
 import Customer from "../src/domains/customers/customer.model.js";
+import CustomerTag from "../src/domains/customers/customer-tag.model.js";
+import CustomerTagAssignment from "../src/domains/customers/customer-tag-assignment.model.js";
 import InventoryItem from "../src/domains/inventory/item.model.js";
 import CustomInventoryOption from "../src/domains/inventory/custom-option.model.js";
 import Invoice from "../src/domains/sales/invoice.model.js";
@@ -28,6 +30,8 @@ const REQUIRED_TABLES = [
   "branches",
   "users",
   "customers",
+  "customer_tags",
+  "customer_tag_assignments",
   "inventory_items",
   "custom_inventory_options",
   "invoices",
@@ -44,6 +48,8 @@ const syncTenantTables = async (schema) => {
     await Branch.schema(schema).sync({ alter: false });
     await User.schema(schema).sync({ alter: false });
     await Customer.schema(schema).sync({ alter: false });
+    await CustomerTag.schema(schema).sync({ alter: false });
+    await CustomerTagAssignment.schema(schema).sync({ alter: false });
     await InventoryItem.schema(schema).sync({ alter: false });
     await CustomInventoryOption.schema(schema).sync({ alter: false });
     await Invoice.schema(schema).sync({ alter: false });

@@ -64,17 +64,24 @@ export const contactMessageBody = z
   })
   .strict();
 
+export const whatsappBulkSegmentSchema = z.enum([
+  "all",
+  "high_value_6m",
+  "inactive_6m",
+  "last_30d",
+  "last_90d",
+  "vip_only",
+  "by_tags",
+]);
+
 export const whatsappBulkBody = z
   .object({
-    segment: z.enum([
-      "all",
-      "high_value_6m",
-      "inactive_6m",
-      "last_30d",
-      "last_90d",
-      "vip_only",
-    ]),
+    segment: whatsappBulkSegmentSchema,
     branch_id: z.coerce.number().int().positive().optional(),
+    tag_ids: z
+      .array(z.coerce.number().int().positive())
+      .max(20, "You can filter by at most 20 tags.")
+      .optional(),
     message: z.string().min(1, "Message is required.").max(4000).trim(),
     delay_ms: z.coerce
       .number()
@@ -84,4 +91,13 @@ export const whatsappBulkBody = z
       .optional()
       .default(3000),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.segment === "by_tags" && (!data.tag_ids || data.tag_ids.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["tag_ids"],
+        message: "At least one customer tag is required when segment is by_tags.",
+      });
+    }
+  });

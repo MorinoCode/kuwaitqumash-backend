@@ -68,3 +68,36 @@ test("whatsappBulkBody enforces the delay bounds", () => {
 test("whatsappBulkBody requires a message", () => {
   assert.equal(whatsappBulkBody.safeParse({ segment: "all" }).success, false);
 });
+
+test("whatsappBulkBody accepts by_tags when tag_ids are provided and rejects when empty", () => {
+  assert.equal(
+    whatsappBulkBody.safeParse({ segment: "by_tags", message: "Sale!" }).success,
+    false,
+  );
+  assert.equal(
+    whatsappBulkBody.safeParse({
+      segment: "by_tags",
+      tag_ids: [],
+      message: "Sale!",
+    }).success,
+    false,
+  );
+  const parsed = whatsappBulkBody.parse({
+    segment: "by_tags",
+    tag_ids: ["2", 5],
+    message: "Sale!",
+  });
+  assert.deepEqual(parsed.tag_ids, [2, 5]);
+});
+
+test("whatsappBulkBody rejects more than 20 tag_ids", () => {
+  const manyTags = Array.from({ length: 21 }, (_, idx) => idx + 1);
+  assert.equal(
+    whatsappBulkBody.safeParse({
+      segment: "by_tags",
+      tag_ids: manyTags,
+      message: "Sale!",
+    }).success,
+    false,
+  );
+});

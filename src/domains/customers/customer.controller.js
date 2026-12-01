@@ -5,6 +5,13 @@ import InvoiceItem from "../sales/invoice-item.model.js";
 import { Op } from "sequelize";
 import { normalizeToLatinDigits } from "../../utils/normalizeNumbers.js";
 import logger from "../../utils/logger.js";
+import {
+  attachTagsToCustomers,
+  syncCustomerTags,
+  resolveOrCreateInlineTags,
+  parseTagIdList,
+  isSafeSchema,
+} from "./customer-tags.controller.js";
 
 const CUSTOMER_FIELDS = [
   "full_name",
@@ -37,23 +44,73 @@ export const createCustomer = async (req, res) => {
         ? data.branch_id
         : req.user.branch_id;
 
-    const newCustomer = await Customer.schema(schema).create({
-      full_name: data.full_name,
-      phone: data.phone,
-      gender: data.gender || "M",
-      address: data.address || null,
-      type: data.type || "Regular",
-      notes: data.notes || null,
-      branch_id: finalBranchId,
-      created_by: req.user.id,
-    });
+    const rawTagIds = req.body.tag_ids;
+    const rawNewTags = req.body.new_tags;
+    const hasTagsToSync =
+      (Array.isArray(rawTagIds) && rawTagIds.length > 0) ||
+      (Array.isArray(rawNewTags) && rawNewTags.length > 0);
+
+    let createdCustomer;
+    let attachedTags = [];
+
+    if (hasTagsToSync) {
+      await sequelize.transaction(async (transaction) => {
+        createdCustomer = await Customer.schema(schema).create(
+          {
+            full_name: data.full_name,
+            phone: data.phone,
+            gender: data.gender || "M",
+            address: data.address || null,
+            type: data.type || "Regular",
+            notes: data.notes || null,
+            branch_id: finalBranchId,
+            created_by: req.user.id,
+          },
+          { transaction },
+        );
+        const inlineTagIds = await resolveOrCreateInlineTags(
+          schema,
+          rawNewTags,
+          req.user.id,
+          transaction,
+        );
+        attachedTags = await syncCustomerTags(
+          schema,
+          createdCustomer.id,
+          [...(rawTagIds || []), ...inlineTagIds],
+          transaction,
+        );
+      });
+    } else {
+      createdCustomer = await Customer.schema(schema).create({
+        full_name: data.full_name,
+        phone: data.phone,
+        gender: data.gender || "M",
+        address: data.address || null,
+        type: data.type || "Regular",
+        notes: data.notes || null,
+        branch_id: finalBranchId,
+        created_by: req.user.id,
+      });
+    }
+
+    const plainCustomer =
+      typeof createdCustomer?.toJSON === "function"
+        ? createdCustomer.toJSON()
+        : { ...createdCustomer };
 
     res.status(201).json({
       success: true,
       message: "Customer registered successfully",
-      data: newCustomer,
+      data: {
+        ...plainCustomer,
+        tags: attachedTags,
+      },
     });
   } catch (error) {
+    if (error?.statusCode === 400) {
+      return res.status(400).json({ message: error.message });
+    }
     logger.error("Create customer error", {
       component: "customers",
       error: error?.message,
@@ -69,7 +126,18 @@ export const createCustomer = async (req, res) => {
 export const getCustomers = async (req, res) => {
   try {
     const schema = req.tenant.db_schema;
-    const { search, branch_id, page = 1, limit = 20 } = req.query;
+    if (!isSafeSchema(schema)) {
+      return res.status(400).json({ message: "Invalid tenant schema" });
+    }
+    const {
+      search,
+      branch_id,
+      type,
+      tag_id,
+      tag_ids,
+      page = 1,
+      limit = 20,
+    } = req.query;
     const whereClause = {};
 
     if (req.user.role !== "store_owner") {
@@ -78,11 +146,26 @@ export const getCustomers = async (req, res) => {
       whereClause.branch_id = branch_id;
     }
 
+    if (type && ["Regular", "VIP", "Wholesaler"].includes(String(type))) {
+      whereClause.type = String(type);
+    }
+
     if (search) {
       whereClause[Op.or] = [
         { full_name: { [Op.iLike]: `%${search}%` } },
         { phone: { [Op.iLike]: `%${search}%` } },
         { address: { [Op.iLike]: `%${search}%` } },
+      ];
+    }
+
+    const filterTagIds = parseTagIdList(tag_ids || tag_id);
+    if (filterTagIds.length > 0) {
+      const safeTagIdsCsv = filterTagIds.map((id) => Number(id)).join(",");
+      whereClause[Op.and] = [
+        ...(whereClause[Op.and] || []),
+        sequelize.literal(
+          `EXISTS (SELECT 1 FROM "${schema}".customer_tag_assignments cta WHERE cta.customer_id = "Customer"."id" AND cta.tag_id IN (${safeTagIdsCsv}))`,
+        ),
       ];
     }
 
@@ -114,11 +197,12 @@ export const getCustomers = async (req, res) => {
       }),
     ]);
 
+    const customersWithTags = await attachTagsToCustomers(schema, customers);
     const totalPages = Math.ceil(totalCount / limitNum);
 
     res.json({
       success: true,
-      data: customers,
+      data: customersWithTags,
       pagination: {
         currentPage: pageNum,
         totalPages: totalPages,
@@ -190,17 +274,20 @@ export const getCustomerById = async (req, res) => {
     const refundedTotal = parseFloat(refundStats?.[0]?.refunded_total || 0);
     const netSpent = Math.max(0, grossSpent - refundedTotal);
 
-    const history = await Invoice.schema(schema).findAll({
-      where: { customer_id: id },
-      include: [{ model: InvoiceItem.schema(schema), as: "items" }],
-      order: [["createdAt", "DESC"]],
-      limit: 10,
-    });
+    const [history, [customerWithTags]] = await Promise.all([
+      Invoice.schema(schema).findAll({
+        where: { customer_id: id },
+        include: [{ model: InvoiceItem.schema(schema), as: "items" }],
+        order: [["createdAt", "DESC"]],
+        limit: 10,
+      }),
+      attachTagsToCustomers(schema, [customer]),
+    ]);
 
     res.json({
       success: true,
       data: {
-        customer,
+        customer: customerWithTags,
         history,
         stats: {
           total_spent: netSpent.toFixed(3),
@@ -596,13 +683,57 @@ export const updateCustomer = async (req, res) => {
       data.full_name = String(data.full_name).trim();
     }
 
-    await customer.update(data);
+    const hasTagIds = req.body.tag_ids !== undefined;
+    const hasNewTags =
+      Array.isArray(req.body.new_tags) && req.body.new_tags.length > 0;
+    let updatedTags;
+
+    if (hasTagIds || hasNewTags) {
+      await sequelize.transaction(async (transaction) => {
+        await customer.update(data, { transaction });
+        const inlineTagIds = hasNewTags
+          ? await resolveOrCreateInlineTags(
+              schema,
+              req.body.new_tags,
+              req.user.id,
+              transaction,
+            )
+          : [];
+        const baseIds = hasTagIds
+          ? req.body.tag_ids
+          : (await attachTagsToCustomers(schema, [customer]))[0]?.tags?.map(
+              (t) => t.id,
+            ) || [];
+        updatedTags = await syncCustomerTags(
+          schema,
+          customer.id,
+          [...baseIds, ...inlineTagIds],
+          transaction,
+        );
+      });
+    } else {
+      await customer.update(data);
+      const [withTags] = await attachTagsToCustomers(schema, [customer]);
+      updatedTags = withTags?.tags || [];
+    }
+
+    const plainCustomer =
+      typeof customer?.toJSON === "function"
+        ? customer.toJSON()
+        : { ...customer };
+
     res.json({
       success: true,
       message: "Updated successfully",
-      data: customer,
+      data: {
+        ...plainCustomer,
+        tags: updatedTags,
+      },
     });
   } catch (error) {
+    if (error?.statusCode === 400) {
+      return res.status(400).json({ message: error.message });
+    }
     logger.error("Customer Error", {
       component: "customer",
       error: error?.message,

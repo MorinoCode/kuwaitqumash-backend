@@ -1,6 +1,8 @@
 import Branch from "./store/branch.model.js";
 import User from "./auth/user.model.js";
 import Customer from "./customers/customer.model.js";
+import CustomerTag from "./customers/customer-tag.model.js";
+import CustomerTagAssignment from "./customers/customer-tag-assignment.model.js";
 import InventoryItem from "./inventory/item.model.js";
 import CustomInventoryOption from "./inventory/custom-option.model.js";
 import Invoice from "./sales/invoice.model.js";
@@ -24,6 +26,22 @@ export const applyAssociations = () => {
   // Branch <-> User
   User.belongsTo(Branch, { foreignKey: "branch_id", as: "branch" });
   Branch.hasMany(User, { foreignKey: "branch_id" });
+
+  // Customer <-> CustomerTag (many-to-many)
+  Customer.belongsToMany(CustomerTag, {
+    through: CustomerTagAssignment,
+    foreignKey: "customer_id",
+    otherKey: "tag_id",
+    as: "tags",
+    onDelete: "CASCADE",
+  });
+  CustomerTag.belongsToMany(Customer, {
+    through: CustomerTagAssignment,
+    foreignKey: "tag_id",
+    otherKey: "customer_id",
+    as: "customers",
+    onDelete: "CASCADE",
+  });
 
   // Customer <-> Invoice
   Invoice.belongsTo(Customer, { foreignKey: "customer_id", as: "customer" });
@@ -93,6 +111,8 @@ export {
   Branch,
   User,
   Customer,
+  CustomerTag,
+  CustomerTagAssignment,
   InventoryItem,
   CustomInventoryOption,
   Invoice,
