@@ -17,6 +17,7 @@ import {
   syncItemSharedBranches,
   attachSharedBranchesToItems,
 } from "./inventorySharing.helper.js";
+import { buildAutoArabicItemName } from "../../utils/arabicInvoiceLocalization.js";
 
 export const addItem = async (req, res) => {
   try {
@@ -140,9 +141,16 @@ export const addItem = async (req, res) => {
     }
 
     const sanitizedItemName = finalItemName.trim().substring(0, 255);
-    const sanitizedItemNameAr = item_name_ar
-      ? item_name_ar.trim().substring(0, 255)
-      : null;
+    const sanitizedItemNameAr = (
+      item_name_ar && String(item_name_ar).trim()
+        ? String(item_name_ar).trim()
+        : buildAutoArabicItemName({
+            item_name: sanitizedItemName,
+            fabric_type,
+            pattern,
+            color,
+          })
+    ).substring(0, 255);
     const sanitizedDescription = description
       ? description.trim().substring(0, 5000)
       : null;

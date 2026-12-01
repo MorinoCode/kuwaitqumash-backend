@@ -14,6 +14,11 @@ import {
   drawInvoiceFooterSection,
   fitLogoDimensions,
 } from "./invoicePdfSections.js";
+import {
+  resolveArabicInvoiceItemName,
+  toArabicFabricType,
+  toArabicPaymentMethod,
+} from "./arabicInvoiceLocalization.js";
 
 export const generateInvoicePDF = async (
   invoice,
@@ -175,13 +180,14 @@ export const generateInvoicePDF = async (
       ? invoice.payments
           .map((p) => {
             const amount = safeNum(p.amount, 0).toFixed(3);
+            const methodAr = toArabicPaymentMethod(p.method || "Cash");
             const ref = p.reference_number || p.reference || "";
             return ref
-              ? `${p.method || "Cash"}: ${amount} (Ref: ${ref})`
-              : `${p.method || "Cash"}: ${amount}`;
+              ? `${methodAr}: ${amount} (${ref})`
+              : `${methodAr}: ${amount}`;
           })
-          .join(", ")
-      : "Cash";
+          .join(" ، ")
+      : toArabicPaymentMethod("Cash");
   const paymentLabelCalc = label("payment", true);
   const paymentTextCalc = `${paymentLabelCalc}: ${paymentMethodsStr}`;
   const paymentLines = doc.splitTextToSize(
@@ -459,13 +465,21 @@ export const generateInvoicePDF = async (
     doc.setLineWidth(0.2);
     doc.line(tableStartX, y, tableStartX + tableWidth, y);
 
+    const arabicItemName = resolveArabicInvoiceItemName({
+      ...inventoryItem,
+      ...item,
+    });
+    const arabicFabricType = toArabicFabricType(
+      item.fabric_type || inventoryItem.fabric_type,
+    );
+
     let cellX = tableStartX + 0.5;
     const rowData = [
       { text: String(idx + 1), align: "center", font: false },
-      { text: safeStr(item.item_name, "-"), align: "left", font: false },
+      { text: safeStr(arabicItemName, "-"), align: "right", font: false },
       { text: itemCode, align: "center", font: false },
       {
-        text: safeStr(item.fabric_type, "-"),
+        text: safeStr(arabicFabricType, "-"),
         align: "center",
         font: false,
       },
@@ -477,6 +491,7 @@ export const generateInvoicePDF = async (
     ];
 
     const barcodeColIdx = 2;
+    let extraRowHeight = 0;
     rowData.forEach((cell, cIdx) => {
       const width = colWidths[cIdx];
       doc.setFontSize(cIdx === 8 ? 6.0 : cIdx === barcodeColIdx ? 5.0 : 5.5);
@@ -504,14 +519,14 @@ export const generateInvoicePDF = async (
         });
       });
 
-      if (wrapped.length > 1 && cIdx === 0) {
-        y += (wrapped.length - 1) * 2.5;
+      if (wrapped.length > 1) {
+        extraRowHeight = Math.max(extraRowHeight, (wrapped.length - 1) * 2.5);
       }
 
       cellX += width;
     });
 
-    y += rowHeight;
+    y += rowHeight + extraRowHeight;
   });
 
   doc.setDrawColor(...brandDark);
@@ -566,7 +581,7 @@ export const generateInvoicePDF = async (
   let paymentSectionHeight = paymentHeaderHeight + 2.5;
 
   paymentsList.forEach((p) => {
-    const methodText = `${safeStr(p.method, "Cash")}:`;
+    const methodText = `${toArabicPaymentMethod(p.method || "Cash")}:`;
     const amountText = `${safeNum(p.amount, 0).toFixed(3)} KWD`;
     const methodLines = doc.splitTextToSize(
       methodText,
@@ -626,7 +641,7 @@ export const generateInvoicePDF = async (
   doc.setTextColor(0, 0, 0);
 
   paymentsList.forEach((p) => {
-    const methodText = `${safeStr(p.method, "Cash")}:`;
+    const methodText = `${toArabicPaymentMethod(p.method || "Cash")}:`;
     const paymentAmount = safeNum(p.amount, 0) || 0;
     const amountText = `${paymentAmount.toFixed(3)} KWD`;
 

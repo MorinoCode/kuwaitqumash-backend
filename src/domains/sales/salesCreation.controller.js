@@ -9,6 +9,7 @@ import Customer from "../customers/customer.model.js";
 import User from "../auth/user.model.js";
 import logger from "../../utils/logger.js";
 import { applySaleToStock } from "../../utils/stock.js";
+import { buildAutoArabicItemName } from "../../utils/arabicInvoiceLocalization.js";
 import { canBranchAccessItem } from "../inventory/inventorySharing.helper.js";
 import { generateInvoicePDF } from "../../utils/invoiceGenerator.js";
 import { enqueueTransactionalDocument } from "../../queues/whatsapp.queue.js";
@@ -243,7 +244,7 @@ export const createSale = async (req, res) => {
         quantity,
         barcode: inventoryItem.barcode || null,
         item_name: inventoryItem.item_name,
-        item_name_ar: inventoryItem.item_name_ar,
+        item_name_ar: buildAutoArabicItemName(inventoryItem),
         fabric_type: inventoryItem.fabric_type || null,
         color: inventoryItem.color || null,
         unit: inventoryItem.unit || "meter",

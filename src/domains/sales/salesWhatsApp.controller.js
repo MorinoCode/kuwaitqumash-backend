@@ -89,7 +89,16 @@ export const sendInvoiceWhatsApp = async (req, res) => {
         inventoryItemIds.length > 0
           ? await InventoryItem.schema(schema).findAll({
               where: { id: { [Op.in]: inventoryItemIds } },
-              attributes: ["id", "barcode", "rfid_tag", "quantity"],
+              attributes: [
+                "id",
+                "barcode",
+                "rfid_tag",
+                "quantity",
+                "item_name_ar",
+                "fabric_type",
+                "pattern",
+                "color",
+              ],
             })
           : [];
 

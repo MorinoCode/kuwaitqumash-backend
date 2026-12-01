@@ -7,6 +7,11 @@ import {
   loadInvoiceFonts,
   label,
 } from "./invoicePdfHelpers.js";
+import {
+  resolveArabicInvoiceItemName,
+  toArabicFabricType,
+  toArabicPaymentMethod,
+} from "./arabicInvoiceLocalization.js";
 
 export const generateCreditNotePDF = async (
   refund,
@@ -189,12 +194,16 @@ export const generateCreditNotePDF = async (
   setFont(false);
   for (const ri of items) {
     const invItem = ri.invoice_item || ri;
-    const itemName = safeStr(invItem?.item_name, "-");
-    const fabric_type = invItem?.fabric_type ? ` ${invItem.fabric_type}` : "";
-    const meters = invItem?.meters
-      ? ` (${parseFloat(invItem.meters).toFixed(2)} m)`
+    const itemName = resolveArabicInvoiceItemName(invItem);
+    const fabricTypeAr = invItem?.fabric_type
+      ? toArabicFabricType(invItem.fabric_type)
       : "";
-    const desc = `${itemName}${fabric_type}${meters}`;
+    const fabricSuffix =
+      fabricTypeAr && !itemName.includes(fabricTypeAr) ? ` - ${fabricTypeAr}` : "";
+    const meters = invItem?.meters
+      ? ` (${parseFloat(invItem.meters).toFixed(2)} متر)`
+      : "";
+    const desc = `${itemName}${fabricSuffix}${meters}`;
     const qty = ri.quantity_refunded || 0;
     const amt = parseFloat(ri.amount_refunded || 0).toFixed(3);
 
@@ -228,7 +237,10 @@ export const generateCreditNotePDF = async (
     doc.setTextColor(40, 40, 40);
     const paymentLabel = label("paymentMethod", true);
     const paymentValues = payments
-      .map((p) => `${p.method}: ${parseFloat(p.amount).toFixed(3)} KWD`)
+      .map(
+        (p) =>
+          `${toArabicPaymentMethod(p.method)}: ${parseFloat(p.amount).toFixed(3)} د.ك`,
+      )
       .join(" | ");
     doc.text(`${paymentLabel}: ${paymentValues}`, m, y);
     y += 6;
