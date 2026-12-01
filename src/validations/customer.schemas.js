@@ -2,6 +2,21 @@ import { z } from 'zod';
 
 const customerType = z.enum(['Regular', 'VIP', 'Wholesaler']);
 const gender = z.enum(['M', 'F']);
+const optionalEmail = z
+  .union([z.string().trim().max(255), z.null()])
+  .optional()
+  .transform((v) => {
+    if (v === undefined) return undefined;
+    if (v === null || v === '') return null;
+    return v.toLowerCase();
+  })
+  .refine(
+    (v) =>
+      v === undefined ||
+      v === null ||
+      /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/.test(v),
+    { message: 'Please enter a valid email address.' },
+  );
 const hexColor = z
   .string()
   .trim()
@@ -60,6 +75,7 @@ const inlineNewTags = z
 export const createCustomerBody = z.object({
   full_name: z.string().min(1, 'Full name is required.').max(255).trim(),
   phone: z.string().min(1, 'Phone is required.').max(50).trim(),
+  email: optionalEmail,
   address: z.string().max(500).optional().nullable(),
   notes: z.string().max(2000).optional().nullable(),
   branch_id: z.coerce.number().int().positive().optional().nullable(),
@@ -72,6 +88,7 @@ export const createCustomerBody = z.object({
 export const updateCustomerBody = z.object({
   full_name: z.string().min(1).max(255).trim().optional(),
   phone: z.string().min(1).max(50).trim().optional(),
+  email: optionalEmail,
   address: z.string().max(500).optional().nullable(),
   notes: z.string().max(2000).optional().nullable(),
   branch_id: z.coerce.number().int().positive().optional().nullable(),
@@ -85,6 +102,7 @@ const importContactItem = z
   .object({
     full_name: z.string().trim().min(1).max(255),
     phone: z.string().trim().min(1).max(50),
+    email: optionalEmail,
     address: z.string().max(500).optional().nullable(),
     notes: z.string().max(2000).optional().nullable(),
     gender: gender.optional(),

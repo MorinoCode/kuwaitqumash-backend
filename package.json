@@ -55,6 +55,7 @@
     "jspdf-autotable": "^5.0.7",
     "multer": "^2.0.2",
     "node-cron": "^4.2.1",
+    "nodemailer": "^10.6.2",
     "pg": "^8.17.0",
     "pg-hstore": "^2.3.4",
     "qrcode": "^1.5.4",

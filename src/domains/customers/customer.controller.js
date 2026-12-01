@@ -16,6 +16,7 @@ import {
 const CUSTOMER_FIELDS = [
   "full_name",
   "phone",
+  "email",
   "gender",
   "address",
   "type",
@@ -38,6 +39,7 @@ export const createCustomer = async (req, res) => {
     const data = pickCustomerFields(req.body);
     data.full_name = String(data.full_name || "").trim();
     data.phone = normalizeToLatinDigits(String(data.phone || "")).trim();
+    data.email = data.email ? String(data.email).trim().toLowerCase() : null;
 
     const finalBranchId =
       req.user.role === "store_owner" && data.branch_id
@@ -59,6 +61,7 @@ export const createCustomer = async (req, res) => {
           {
             full_name: data.full_name,
             phone: data.phone,
+            email: data.email,
             gender: data.gender || "M",
             address: data.address || null,
             type: data.type || "Regular",
@@ -85,6 +88,7 @@ export const createCustomer = async (req, res) => {
       createdCustomer = await Customer.schema(schema).create({
         full_name: data.full_name,
         phone: data.phone,
+        email: data.email,
         gender: data.gender || "M",
         address: data.address || null,
         type: data.type || "Regular",
@@ -154,6 +158,7 @@ export const getCustomers = async (req, res) => {
       whereClause[Op.or] = [
         { full_name: { [Op.iLike]: `%${search}%` } },
         { phone: { [Op.iLike]: `%${search}%` } },
+        { email: { [Op.iLike]: `%${search}%` } },
         { address: { [Op.iLike]: `%${search}%` } },
       ];
     }
@@ -184,6 +189,7 @@ export const getCustomers = async (req, res) => {
           "id",
           "full_name",
           "phone",
+          "email",
           "gender",
           "address",
           "type",
@@ -681,6 +687,9 @@ export const updateCustomer = async (req, res) => {
     }
     if (data.full_name != null) {
       data.full_name = String(data.full_name).trim();
+    }
+    if (data.email !== undefined) {
+      data.email = data.email ? String(data.email).trim().toLowerCase() : null;
     }
 
     const hasTagIds = req.body.tag_ids !== undefined;

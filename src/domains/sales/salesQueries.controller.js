@@ -220,7 +220,7 @@ export const getInvoices = async (req, res) => {
         {
           model: Customer.schema(schema),
           as: "customer",
-          attributes: ["full_name", "phone"],
+          attributes: ["full_name", "phone", "email"],
           required: false,
         },
         {

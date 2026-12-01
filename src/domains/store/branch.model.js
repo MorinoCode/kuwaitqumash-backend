@@ -43,6 +43,20 @@ const Branch = sequelize.define(
       type: DataTypes.STRING,
       allowNull: true,
     },
+    email_invoice_enabled: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    email_invoice_to_store_enabled: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    email_invoice_to_store_address: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+    },
     logo_url: {
       type: DataTypes.STRING,
       allowNull: true,

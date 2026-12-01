@@ -313,6 +313,22 @@ export const ensureTenantMigrations = async (schema) => {
       `CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_transfer
        ON "${schema}".stock_transfer_items (transfer_id)`
     );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".customers
+       ADD COLUMN IF NOT EXISTS email VARCHAR(255)`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".branches
+       ADD COLUMN IF NOT EXISTS email_invoice_enabled BOOLEAN NOT NULL DEFAULT FALSE`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".branches
+       ADD COLUMN IF NOT EXISTS email_invoice_to_store_enabled BOOLEAN NOT NULL DEFAULT FALSE`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".branches
+       ADD COLUMN IF NOT EXISTS email_invoice_to_store_address VARCHAR(255)`
+    );
   } catch (error) {
     logger.warn("Tenant migration failed", {
       component: "schema.manager",

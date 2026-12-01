@@ -11,6 +11,7 @@ import { applySaleToStock } from "../../utils/stock.js";
 import { canBranchAccessItem } from "../inventory/inventorySharing.helper.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
 import logger from "../../utils/logger.js";
+import { dispatchAutoInvoiceEmails } from "./salesEmail.controller.js";
 
 const round3 = (val) => Math.round((Number(val) || 0) * 1000) / 1000;
 
@@ -133,7 +134,7 @@ export const recordInvoicePayment = async (req, res) => {
         include: [
           { model: InvoiceItem.schema(schema), as: "items" },
           { model: InvoicePayment.schema(schema), as: "payments" },
-          { model: Customer.schema(schema), as: "customer", attributes: ["id", "full_name", "phone"] },
+          { model: Customer.schema(schema), as: "customer", attributes: ["id", "full_name", "phone", "email"] },
           { model: User.schema(schema), as: "creator", attributes: ["id", "full_name"] },
         ],
         transaction,
@@ -355,7 +356,7 @@ export const convertProformaToInvoice = async (req, res) => {
         include: [
           { model: InvoiceItem.schema(schema), as: "items" },
           { model: InvoicePayment.schema(schema), as: "payments" },
-          { model: Customer.schema(schema), as: "customer", attributes: ["id", "full_name", "phone"] },
+          { model: Customer.schema(schema), as: "customer", attributes: ["id", "full_name", "phone", "email"] },
           { model: User.schema(schema), as: "creator", attributes: ["id", "full_name"] },
         ],
         transaction,
@@ -365,6 +366,18 @@ export const convertProformaToInvoice = async (req, res) => {
     });
 
     await invalidateDashboardCache(req.tenant.slug);
+
+    void dispatchAutoInvoiceEmails({
+      schema,
+      invoiceId: convertedInvoice.id,
+      tenant: req.tenant,
+    }).catch((emailErr) => {
+      logger.error("Error auto-emailing converted proforma invoice", {
+        component: "sales",
+        invoiceId: convertedInvoice.id,
+        error: emailErr?.message,
+      });
+    });
 
     res.json({
       success: true,

@@ -6,6 +6,10 @@ export {
   downloadSalesExcel,
 } from "./salesQueries.controller.js";
 export { sendInvoiceWhatsApp } from "./salesWhatsApp.controller.js";
+export {
+  sendInvoiceEmail,
+  getEmailStatus,
+} from "./salesEmail.controller.js";
 export { exportInvoiceB2B } from "../inventory/inventoryB2B.controller.js";
 export {
   recordInvoicePayment,

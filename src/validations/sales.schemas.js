@@ -125,3 +125,22 @@ export const convertProformaBody = z
     notes: z.string().max(2000).optional().nullable(),
   })
   .strict();
+
+export const sendInvoiceEmailBody = z
+  .object({
+    email: z
+      .union([z.string().trim().max(255), z.null()])
+      .optional()
+      .transform((v) => {
+        if (v === undefined || v === null || v === "") return null;
+        return v.toLowerCase();
+      })
+      .refine(
+        (v) =>
+          v === null ||
+          /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/.test(v),
+        { message: "Please enter a valid email address." },
+      ),
+    save_to_customer: z.boolean().optional().default(false),
+  })
+  .strict();

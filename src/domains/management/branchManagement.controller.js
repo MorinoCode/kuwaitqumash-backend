@@ -104,6 +104,9 @@ export const updateBranch = async (req, res) => {
       whatsapp_invoice_enabled,
       whatsapp_invoice_to_store_enabled,
       whatsapp_invoice_to_store_phone,
+      email_invoice_enabled,
+      email_invoice_to_store_enabled,
+      email_invoice_to_store_address,
     } = req.body;
 
     const branch = await Branch.schema(schema).findByPk(id);
@@ -139,6 +142,12 @@ export const updateBranch = async (req, res) => {
     ) {
       updates.whatsapp_invoice_enabled = whatsapp_invoice_enabled;
     }
+    if (
+      (req.user.role === "store_owner" || req.user.role === "branch_manager") &&
+      email_invoice_enabled !== undefined
+    ) {
+      updates.email_invoice_enabled = email_invoice_enabled;
+    }
 
     if (req.user.role === "store_owner") {
       if (whatsapp_invoice_to_store_enabled !== undefined)
@@ -147,6 +156,12 @@ export const updateBranch = async (req, res) => {
       if (whatsapp_invoice_to_store_phone !== undefined)
         updates.whatsapp_invoice_to_store_phone =
           whatsapp_invoice_to_store_phone;
+      if (email_invoice_to_store_enabled !== undefined)
+        updates.email_invoice_to_store_enabled =
+          email_invoice_to_store_enabled;
+      if (email_invoice_to_store_address !== undefined)
+        updates.email_invoice_to_store_address =
+          email_invoice_to_store_address || null;
     }
     await branch.update(updates);
     res.json({

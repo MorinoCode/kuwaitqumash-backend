@@ -237,10 +237,14 @@ export const importCustomers = async (req, res) => {
         const notes = raw?.notes
           ? String(raw.notes).trim().slice(0, 2000) || null
           : null;
+        const email = raw?.email
+          ? String(raw.email).trim().toLowerCase().slice(0, 255) || null
+          : null;
 
         toInsert.push({
           full_name: fullName,
           phone: rawPhone,
+          email,
           gender: raw?.gender === "F" ? "F" : "M",
           address,
           type: ["Regular", "VIP", "Wholesaler"].includes(raw?.type)

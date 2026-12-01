@@ -17,6 +17,7 @@ import { isRedisEnabled } from "../../config/redis.js";
 import { Op } from "sequelize";
 import Branch from "../store/branch.model.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
+import { dispatchAutoInvoiceEmails } from "./salesEmail.controller.js";
 
 export const createSale = async (req, res) => {
 
@@ -552,6 +553,24 @@ export const createSale = async (req, res) => {
       }
     }
 
+    if (!isProforma) {
+      void dispatchAutoInvoiceEmails({
+        schema,
+        invoice: fullInvoice || newInvoice,
+        items: invoiceItemsData,
+        customer,
+        branch: invoiceBranch,
+        tenant: req.tenant,
+        pdfBuffer: pdfResult?.buffer || null,
+      }).catch((emailErr) => {
+        logger.error("Error auto-emailing invoice", {
+          component: "sales",
+          invoiceId: newInvoice.id,
+          error: emailErr?.message,
+        });
+      });
+    }
+
     res.status(201).json({
       success: true,
       message: "Sale completed successfully.",
@@ -561,6 +580,7 @@ export const createSale = async (req, res) => {
         pdf_url: pdfResult?.cloudUrl || null,
         local_pdf: pdfResult?.localPath || null,
         branch_whatsapp_invoice_enabled: branchWhatsappInvoiceEnabled,
+        branch_email_invoice_enabled: !!invoiceBranch?.email_invoice_enabled,
       },
     });
   } catch (error) {
