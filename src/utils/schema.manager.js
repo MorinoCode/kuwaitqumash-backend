@@ -4,6 +4,7 @@ import logger from "./logger.js";
 import User from "../domains/auth/user.model.js";
 import Branch from "../domains/store/branch.model.js";
 import InventoryItem from "../domains/inventory/item.model.js";
+import InventoryItemBranch from "../domains/inventory/item-branch.model.js";
 import CustomInventoryOption from "../domains/inventory/custom-option.model.js";
 import Customer from "../domains/customers/customer.model.js";
 import CustomerTag from "../domains/customers/customer-tag.model.js";
@@ -37,6 +38,10 @@ export const createTenantSchema = async (tenantData, adminUserData) => {
     await User.schema(schemaName).sync({ force: true, transaction: t });
 
     await InventoryItem.schema(schemaName).sync({
+      force: true,
+      transaction: t,
+    });
+    await InventoryItemBranch.schema(schemaName).sync({
       force: true,
       transaction: t,
     });
@@ -236,6 +241,22 @@ export const ensureTenantMigrations = async (schema) => {
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_branch_sku_unique
        ON "${schema}".inventory_items (branch_id, sku)
        WHERE sku IS NOT NULL`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".inventory_items
+       ADD COLUMN IF NOT EXISTS is_shared_all_branches BOOLEAN NOT NULL DEFAULT FALSE`
+    );
+    await sequelize.query(
+      `CREATE TABLE IF NOT EXISTS "${schema}".inventory_item_branches (
+         inventory_item_id INTEGER NOT NULL REFERENCES "${schema}".inventory_items(id) ON DELETE CASCADE,
+         branch_id INTEGER NOT NULL REFERENCES "${schema}".branches(id) ON DELETE CASCADE,
+         created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+         PRIMARY KEY (inventory_item_id, branch_id)
+       )`
+    );
+    await sequelize.query(
+      `CREATE INDEX IF NOT EXISTS idx_inventory_item_branches_branch_item
+       ON "${schema}".inventory_item_branches (branch_id, inventory_item_id)`
     );
   } catch (error) {
     logger.warn("Tenant migration failed", {

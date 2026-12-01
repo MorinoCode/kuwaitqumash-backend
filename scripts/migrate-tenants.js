@@ -18,6 +18,7 @@ import Customer from "../src/domains/customers/customer.model.js";
 import CustomerTag from "../src/domains/customers/customer-tag.model.js";
 import CustomerTagAssignment from "../src/domains/customers/customer-tag-assignment.model.js";
 import InventoryItem from "../src/domains/inventory/item.model.js";
+import InventoryItemBranch from "../src/domains/inventory/item-branch.model.js";
 import CustomInventoryOption from "../src/domains/inventory/custom-option.model.js";
 import Invoice from "../src/domains/sales/invoice.model.js";
 import InvoiceItem from "../src/domains/sales/invoice-item.model.js";
@@ -33,6 +34,7 @@ const REQUIRED_TABLES = [
   "customer_tags",
   "customer_tag_assignments",
   "inventory_items",
+  "inventory_item_branches",
   "custom_inventory_options",
   "invoices",
   "invoice_items",
@@ -51,6 +53,7 @@ const syncTenantTables = async (schema) => {
     await CustomerTag.schema(schema).sync({ alter: false });
     await CustomerTagAssignment.schema(schema).sync({ alter: false });
     await InventoryItem.schema(schema).sync({ alter: false });
+    await InventoryItemBranch.schema(schema).sync({ alter: false });
     await CustomInventoryOption.schema(schema).sync({ alter: false });
     await Invoice.schema(schema).sync({ alter: false });
     await InvoiceItem.schema(schema).sync({ alter: false });

@@ -4,6 +4,7 @@ import Customer from "./customers/customer.model.js";
 import CustomerTag from "./customers/customer-tag.model.js";
 import CustomerTagAssignment from "./customers/customer-tag-assignment.model.js";
 import InventoryItem from "./inventory/item.model.js";
+import InventoryItemBranch from "./inventory/item-branch.model.js";
 import CustomInventoryOption from "./inventory/custom-option.model.js";
 import Invoice from "./sales/invoice.model.js";
 import InvoiceItem from "./sales/invoice-item.model.js";
@@ -92,6 +93,20 @@ export const applyAssociations = () => {
   // Branch <-> InventoryItem
   InventoryItem.belongsTo(Branch, { foreignKey: "branch_id", as: "branch" });
   Branch.hasMany(InventoryItem, { foreignKey: "branch_id" });
+  InventoryItem.belongsToMany(Branch, {
+    through: InventoryItemBranch,
+    foreignKey: "inventory_item_id",
+    otherKey: "branch_id",
+    as: "shared_branches",
+    onDelete: "CASCADE",
+  });
+  Branch.belongsToMany(InventoryItem, {
+    through: InventoryItemBranch,
+    foreignKey: "branch_id",
+    otherKey: "inventory_item_id",
+    as: "shared_inventory_items",
+    onDelete: "CASCADE",
+  });
 
   // InventoryItem <-> InvoiceItem
   InvoiceItem.belongsTo(InventoryItem, {
@@ -114,6 +129,7 @@ export {
   CustomerTag,
   CustomerTagAssignment,
   InventoryItem,
+  InventoryItemBranch,
   CustomInventoryOption,
   Invoice,
   InvoiceItem,

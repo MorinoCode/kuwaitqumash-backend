@@ -9,6 +9,7 @@ import Customer from "../customers/customer.model.js";
 import User from "../auth/user.model.js";
 import logger from "../../utils/logger.js";
 import { applySaleToStock } from "../../utils/stock.js";
+import { canBranchAccessItem } from "../inventory/inventorySharing.helper.js";
 import { generateInvoicePDF } from "../../utils/invoiceGenerator.js";
 import { enqueueTransactionalDocument } from "../../queues/whatsapp.queue.js";
 import { isRedisEnabled } from "../../config/redis.js";
@@ -122,17 +123,28 @@ export const createSale = async (req, res) => {
       const inventoryItem = lockedInventoryMap.get(Number(item.id));
       if (!inventoryItem) throw new Error(`Item with ID ${item.id} not found.`);
 
-      if (
-        req.user.role !== "store_owner" &&
-        Number(inventoryItem.branch_id) !== Number(req.user.branch_id)
-      ) {
-        throw new Error(`Item belongs to another branch.`);
-      }
-      if (
-        req.user.role === "store_owner" &&
-        Number(inventoryItem.branch_id) !== Number(invoiceBranchId)
-      ) {
-        throw new Error(`Item belongs to a different branch than the selected invoice branch.`);
+      if (req.user.role !== "store_owner") {
+        const canSell = await canBranchAccessItem(
+          schema,
+          inventoryItem,
+          req.user.branch_id,
+          t,
+        );
+        if (!canSell) {
+          throw new Error(`Item belongs to another branch.`);
+        }
+      } else if (invoiceBranchId) {
+        const canSell = await canBranchAccessItem(
+          schema,
+          inventoryItem,
+          invoiceBranchId,
+          t,
+        );
+        if (!canSell) {
+          throw new Error(
+            `Item belongs to a different branch than the selected invoice branch.`,
+          );
+        }
       }
       if (inventoryItem.status !== "In Stock" || inventoryItem.quantity <= 0) {
         throw new Error(`Item is out of stock.`);

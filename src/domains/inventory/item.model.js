@@ -96,6 +96,11 @@ const InventoryItem = sequelize.define('InventoryItem', {
     type: DataTypes.INTEGER,
     allowNull: false
   },
+  is_shared_all_branches: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false
+  },
   alert_dismissed_at: {
     type: DataTypes.DATE,
     allowNull: true

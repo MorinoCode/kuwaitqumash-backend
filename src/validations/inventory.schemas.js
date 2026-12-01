@@ -23,6 +23,11 @@ const addItemBase = {
   barcode: z.string().max(100).trim().optional().nullable(),
   sku: z.string().max(64).trim().optional().nullable(),
   branch_id: z.coerce.number().int().positive().optional().nullable(),
+  is_shared_all_branches: z.boolean().optional().default(false),
+  shared_branch_ids: z
+    .array(z.coerce.number().int().positive())
+    .max(50)
+    .optional(),
 };
 
 export const addItemBody = z.object(addItemBase).strict();
@@ -49,6 +54,11 @@ const updateItemBase = {
   sku: z.string().max(64).trim().optional().nullable(),
   status: z.enum(['In Stock', 'Sold', 'Reserved', 'Out of Stock']).optional(),
   branch_id: z.coerce.number().int().positive().optional().nullable(),
+  is_shared_all_branches: z.boolean().optional(),
+  shared_branch_ids: z
+    .array(z.coerce.number().int().positive())
+    .max(50)
+    .optional(),
 };
 
 export const updateItemBody = z.object(updateItemBase).strict();

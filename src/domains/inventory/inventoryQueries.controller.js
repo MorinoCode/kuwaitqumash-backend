@@ -1,6 +1,11 @@
 import InventoryItem from "./item.model.js";
-import { Op } from "sequelize";;
+import { Op } from "sequelize";
 import logger from "../../utils/logger.js";
+import {
+  buildBranchVisibilityLiteral,
+  canBranchAccessItem,
+  attachSharedBranchesToItems,
+} from "./inventorySharing.helper.js";
 
 export const getInventory = async (req, res) => {
   try {
@@ -22,6 +27,7 @@ export const getInventory = async (req, res) => {
     const listStatus = statusFilter === "Sold" ? "Sold" : "In Stock";
     const whereClause = { status: listStatus };
 
+    let filterBranchIds = [];
     if (req.user.role === "store_owner") {
       if (
         branch_ids &&
@@ -29,25 +35,27 @@ export const getInventory = async (req, res) => {
         branch_ids !== "null" &&
         branch_ids !== "undefined"
       ) {
-
-        const branchIdArray = branch_ids
+        filterBranchIds = branch_ids
           .split(",")
-          .map((id) => parseInt(id.trim()))
+          .map((id) => parseInt(id.trim(), 10))
           .filter((id) => !isNaN(id) && id > 0);
-        if (branchIdArray.length > 0) {
-          whereClause.branch_id = { [Op.in]: branchIdArray };
-        }
       } else if (
         branch_id &&
         branch_id !== "null" &&
         branch_id !== "undefined"
       ) {
-
-        whereClause.branch_id = branch_id;
+        const parsed = parseInt(branch_id, 10);
+        if (!isNaN(parsed) && parsed > 0) filterBranchIds = [parsed];
       }
-    } else {
+    } else if (req.user.branch_id) {
+      filterBranchIds = [Number(req.user.branch_id)];
+    }
 
-      whereClause.branch_id = req.user.branch_id;
+    if (filterBranchIds.length > 0) {
+      const visibility = buildBranchVisibilityLiteral(schema, filterBranchIds);
+      if (visibility) {
+        whereClause[Op.and] = [...(whereClause[Op.and] || []), visibility];
+      }
     }
 
     if (fabric_type && fabric_type !== "All") whereClause.fabric_type = fabric_type;
@@ -87,7 +95,7 @@ export const getInventory = async (req, res) => {
 
     const totalPages = Math.ceil(totalCount / limitNum) || 1;
 
-    const serializedItems = items.map((item) => item.toJSON());
+    const serializedItems = await attachSharedBranchesToItems(schema, items);
 
     res.json({
       success: true,
@@ -124,14 +132,19 @@ export const getItemById = async (req, res) => {
       return res.status(404).json({ message: "Item not found" });
     }
 
-    if (
-      req.user.role !== "store_owner" &&
-      item.branch_id !== req.user.branch_id
-    ) {
-      return res.status(403).json({ message: "Access denied to this item." });
+    if (req.user.role !== "store_owner") {
+      const allowed = await canBranchAccessItem(
+        schema,
+        item,
+        req.user.branch_id,
+      );
+      if (!allowed) {
+        return res.status(403).json({ message: "Access denied to this item." });
+      }
     }
 
-    res.json({ success: true, data: item });
+    const [enriched] = await attachSharedBranchesToItems(schema, [item]);
+    res.json({ success: true, data: enriched });
   } catch (error) {
     logger.error("Get Item Error", {
       component: "inventory",
@@ -154,8 +167,13 @@ export const getItemByBarcode = async (req, res) => {
         { sku: rawCode.toUpperCase() },
       ],
     };
-    if (req.user.role !== "store_owner") {
-      whereClause.branch_id = req.user.branch_id;
+    if (req.user.role !== "store_owner" && req.user.branch_id) {
+      const visibility = buildBranchVisibilityLiteral(schema, [
+        req.user.branch_id,
+      ]);
+      if (visibility) {
+        whereClause[Op.and] = [visibility];
+      }
     }
     const item = await InventoryItem.schema(schema).findOne({
       where: whereClause,
@@ -163,14 +181,19 @@ export const getItemByBarcode = async (req, res) => {
 
     if (!item) return res.status(404).json({ message: "Item not found" });
 
-    if (
-      req.user.role !== "store_owner" &&
-      item.branch_id !== req.user.branch_id
-    ) {
-      return res.status(403).json({ message: "Access denied to this item." });
+    if (req.user.role !== "store_owner") {
+      const allowed = await canBranchAccessItem(
+        schema,
+        item,
+        req.user.branch_id,
+      );
+      if (!allowed) {
+        return res.status(403).json({ message: "Access denied to this item." });
+      }
     }
 
-    res.json({ success: true, data: item });
+    const [enriched] = await attachSharedBranchesToItems(schema, [item]);
+    res.json({ success: true, data: enriched });
   } catch (error) {
     logger.error("Get Item By Barcode Error", {
       component: "inventory",

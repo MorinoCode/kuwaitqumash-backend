@@ -33,6 +33,11 @@ const getIndexDefinitions = () => [
     table: "inventory_items",
     columns: ["sku"],
   },
+  {
+    name: "idx_inventory_item_branches_branch_item",
+    table: "inventory_item_branches",
+    columns: ["branch_id", "inventory_item_id"],
+  },
 
   { name: "idx_customers_branch", table: "customers", columns: ["branch_id"] },
   {
