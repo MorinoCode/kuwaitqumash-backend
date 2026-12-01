@@ -21,6 +21,7 @@ const addItemBase = {
   description: z.string().max(5000).trim().optional().nullable(),
   description_ar: z.string().max(5000).trim().optional().nullable(),
   barcode: z.string().max(100).trim().optional().nullable(),
+  sku: z.string().max(64).trim().optional().nullable(),
   branch_id: z.coerce.number().int().positive().optional().nullable(),
 };
 
@@ -45,6 +46,7 @@ const updateItemBase = {
   description: z.string().max(5000).trim().optional().nullable(),
   description_ar: z.string().max(5000).trim().optional().nullable(),
   barcode: z.string().max(100).trim().optional().nullable(),
+  sku: z.string().max(64).trim().optional().nullable(),
   status: z.enum(['In Stock', 'Sold', 'Reserved', 'Out of Stock']).optional(),
   branch_id: z.coerce.number().int().positive().optional().nullable(),
 };

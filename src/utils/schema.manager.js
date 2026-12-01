@@ -219,6 +219,24 @@ export const ensureTenantMigrations = async (schema) => {
       `CREATE INDEX IF NOT EXISTS idx_customer_tag_assignments_tag_customer
        ON "${schema}".customer_tag_assignments (tag_id, customer_id)`
     );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".inventory_items
+       ADD COLUMN IF NOT EXISTS sku VARCHAR(64)`
+    );
+    await sequelize.query(
+      `UPDATE "${schema}".inventory_items
+       SET sku = LEFT(barcode, 64)
+       WHERE sku IS NULL AND barcode IS NOT NULL AND barcode <> ''`
+    );
+    await sequelize.query(
+      `CREATE INDEX IF NOT EXISTS idx_inventory_sku
+       ON "${schema}".inventory_items (sku)`
+    );
+    await sequelize.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_branch_sku_unique
+       ON "${schema}".inventory_items (branch_id, sku)
+       WHERE sku IS NOT NULL`
+    );
   } catch (error) {
     logger.warn("Tenant migration failed", {
       component: "schema.manager",

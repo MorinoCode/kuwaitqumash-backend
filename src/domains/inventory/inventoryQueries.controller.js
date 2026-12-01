@@ -62,6 +62,7 @@ export const getInventory = async (req, res) => {
       if (searchTerm.length > 0) {
         whereClause[Op.or] = [
           { barcode: { [Op.iLike]: `%${searchTerm}%` } },
+          { sku: { [Op.iLike]: `%${searchTerm}%` } },
           { item_name: { [Op.iLike]: `%${searchTerm}%` } },
           { item_name_ar: { [Op.iLike]: `%${searchTerm}%` } },
           { description: { [Op.iLike]: `%${searchTerm}%` } },
@@ -146,9 +147,18 @@ export const getItemById = async (req, res) => {
 export const getItemByBarcode = async (req, res) => {
   try {
     const schema = req.tenant.db_schema;
-    const { barcode } = req.params;
+    const rawCode = String(req.params.barcode || "").trim();
+    const whereClause = {
+      [Op.or]: [
+        { barcode: rawCode },
+        { sku: rawCode.toUpperCase() },
+      ],
+    };
+    if (req.user.role !== "store_owner") {
+      whereClause.branch_id = req.user.branch_id;
+    }
     const item = await InventoryItem.schema(schema).findOne({
-      where: { barcode },
+      where: whereClause,
     });
 
     if (!item) return res.status(404).json({ message: "Item not found" });

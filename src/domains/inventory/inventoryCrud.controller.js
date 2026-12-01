@@ -1,8 +1,13 @@
 import InventoryItem from "./item.model.js";
 import InvoiceItem from "../sales/invoice-item.model.js";
 import Branch from "../store/branch.model.js";
-import { Op } from "sequelize";;
-import { generateUniqueBarcode } from "../../utils/barcode.js";;
+import { Op } from "sequelize";
+import {
+  generateUniqueBarcode,
+  generateUniqueSku,
+  normalizeSku,
+  detectBarcodeFormat,
+} from "../../utils/barcode.js";
 import { normalizeToLatinDigits } from "../../utils/normalizeNumbers.js";;
 import logger from "../../utils/logger.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";;
@@ -39,6 +44,7 @@ export const addItem = async (req, res) => {
       description,
       description_ar,
       barcode,
+      sku,
       branch_id,
       min_stock_level,
     } = req.body;
@@ -173,7 +179,7 @@ export const addItem = async (req, res) => {
       }
     }
 
-    // Barcode: check custom barcode uniqueness or generate unique barcode
+    // Barcode: check custom barcode uniqueness or generate GS1 In-Store EAN-13
     let finalBarcode =
       barcode && String(barcode).trim().length > 0
         ? String(barcode).trim().substring(0, 100)
@@ -189,11 +195,27 @@ export const addItem = async (req, res) => {
           .json({ message: "Barcode already exists. Please use a unique barcode." });
       }
     } else {
-      finalBarcode = await generateUniqueBarcode(
+      finalBarcode = await generateUniqueBarcode(InventoryItem.schema(schema));
+    }
+
+    // SKU: normalize custom SKU (unique per branch) or generate standard E-Commerce SKU
+    let finalSku = sku ? normalizeSku(String(sku)) : null;
+    if (finalSku) {
+      const existingSku = await InventoryItem.schema(schema).findOne({
+        where: { sku: finalSku, branch_id: assignedBranchId },
+      });
+      if (existingSku) {
+        return res
+          .status(400)
+          .json({ message: "SKU already exists in this branch. Please use a unique SKU." });
+      }
+    } else {
+      finalSku = await generateUniqueSku(
         InventoryItem.schema(schema),
         fabric_type,
         pattern,
-        null
+        color,
+        assignedBranchId,
       );
     }
 
@@ -221,6 +243,7 @@ export const addItem = async (req, res) => {
       cost_per_meter: parsedBuyPrice,
       price_per_meter: parsedSellPrice,
       barcode: finalBarcode,
+      sku: finalSku,
       branch_id: assignedBranchId,
       created_by: req.user.id,
       status: "In Stock",
@@ -229,6 +252,8 @@ export const addItem = async (req, res) => {
     const responseData = {
       id: newItem.id,
       barcode: newItem.barcode,
+      barcode_format: detectBarcodeFormat(newItem.barcode),
+      sku: newItem.sku || finalSku,
       item_name: newItem.item_name,
       item_name_ar: newItem.item_name_ar,
       pattern: newItem.pattern,
@@ -319,6 +344,7 @@ export const updateItem = async (req, res) => {
       cost_per_meter,
       price_per_meter,
       barcode,
+      sku,
       min_stock_level,
       status,
       branch_id,
@@ -407,6 +433,29 @@ export const updateItem = async (req, res) => {
         }
       }
       updateData.barcode = trimmedBarcode;
+    }
+
+    if (sku !== undefined) {
+      const normalizedSku = sku ? normalizeSku(String(sku)) : null;
+      const targetBranchForSku =
+        branch_id !== undefined && branch_id !== null
+          ? parseInt(branch_id, 10) || item.branch_id
+          : item.branch_id;
+      if (normalizedSku && normalizedSku !== item.sku) {
+        const existingSku = await InventoryItem.schema(schema).findOne({
+          where: {
+            sku: normalizedSku,
+            branch_id: targetBranchForSku,
+            id: { [Op.ne]: item.id },
+          },
+        });
+        if (existingSku) {
+          return res.status(400).json({
+            message: "SKU already exists in this branch. Please use a unique SKU.",
+          });
+        }
+      }
+      updateData.sku = normalizedSku;
     }
 
     if (branch_id !== undefined && branch_id !== null) {

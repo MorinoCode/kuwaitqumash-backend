@@ -17,6 +17,10 @@ const InventoryItem = sequelize.define('InventoryItem', {
     allowNull: true,
     unique: true
   },
+  sku: {
+    type: DataTypes.STRING(64),
+    allowNull: true
+  },
   item_name: {
     type: DataTypes.STRING,
     allowNull: true
@@ -124,6 +128,7 @@ const InventoryItem = sequelize.define('InventoryItem', {
     { name: 'idx_inventory_created_at', fields: ['created_at'] },
     { name: 'idx_inventory_status_branch', fields: ['status', 'branch_id'] },
     { name: 'idx_inventory_barcode', fields: ['barcode'] },
+    { name: 'idx_inventory_sku', fields: ['sku'] },
     { name: 'idx_inventory_item_name', fields: ['item_name'] }
   ]
 });

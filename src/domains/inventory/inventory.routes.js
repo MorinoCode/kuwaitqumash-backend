@@ -28,6 +28,7 @@ router.post('/',
 
     if (body.fabric_type === '') body.fabric_type = null;
     if (body.barcode === '') body.barcode = null;
+    if (body.sku === '') body.sku = null;
     if (body.description === '') body.description = null;
     if (body.description_ar === '') body.description_ar = null;
     if (body.item_name === '') body.item_name = null;
@@ -60,6 +61,7 @@ router.put('/:id',
 
     if (body.fabric_type === '') body.fabric_type = null;
     if (body.barcode === '') body.barcode = null;
+    if (body.sku === '') body.sku = null;
     if (body.description === '') body.description = null;
     if (body.description_ar === '') body.description_ar = null;
     if (body.item_name === '') body.item_name = null;
