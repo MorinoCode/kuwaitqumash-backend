@@ -81,8 +81,47 @@ export const createSaleBody = z
   .object({
     customer_id: z.coerce.number().int().positive("Customer ID is required."),
     branch_id: z.coerce.number().int().positive().optional(),
+    payment_mode: z
+      .enum(["paid", "partial", "unpaid", "proforma"])
+      .optional()
+      .default("paid"),
     items: z.array(saleItem).min(1, "At least one item is required."),
-    payments: z.array(payment).min(1, "At least one payment is required."),
+    payments: z.array(payment).optional().default([]),
+    notes: z.string().max(2000).optional().nullable(),
+  })
+  .strict();
+
+export const recordInvoicePaymentBody = z
+  .object({
+    method: paymentMethod,
+    amount: z
+      .union([z.coerce.number().positive("Payment amount must be greater than zero."), z.string()])
+      .transform((v) =>
+        typeof v === "string" ? parseFloat(normalizeToLatinDigits(v)) : v,
+      )
+      .refine((v) => Number.isFinite(v) && v > 0, {
+        message: "Payment amount must be greater than zero.",
+      }),
+    reference_number: z.string().max(100).optional().nullable(),
+    reference: z.string().max(100).optional().nullable(),
+    notes: z.string().max(500).optional().nullable(),
+  })
+  .strict()
+  .transform((p) => {
+    const { reference, ...rest } = p;
+    return {
+      ...rest,
+      reference_number: p.reference_number ?? reference ?? null,
+    };
+  });
+
+export const convertProformaBody = z
+  .object({
+    payment_mode: z
+      .enum(["paid", "partial", "unpaid"])
+      .optional()
+      .default("paid"),
+    payments: z.array(payment).optional().default([]),
     notes: z.string().max(2000).optional().nullable(),
   })
   .strict();

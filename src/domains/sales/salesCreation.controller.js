@@ -41,7 +41,20 @@ export const createSale = async (req, res) => {
     await sequelize.query(`SET LOCAL search_path TO "${schema}", public`, {
       transaction: t,
     });
-    const { customer_id, items, payments, notes, branch_id } = req.body;
+    const {
+      customer_id,
+      items,
+      payments: rawPayments = [],
+      notes,
+      branch_id,
+      payment_mode = "paid",
+    } = req.body;
+    const isProforma = payment_mode === "proforma";
+    const payments = isProforma
+      ? []
+      : (Array.isArray(rawPayments) ? rawPayments : []).filter(
+          (p) => parseFloat(p.amount) > 0,
+        );
 
     let invoiceBranchId;
     if (req.user.role === "store_owner") {
@@ -84,7 +97,7 @@ export const createSale = async (req, res) => {
 
     if (!customer_id) throw new Error("Customer ID is required.");
     if (!items || items.length === 0) throw new Error("No items in cart.");
-    if (!payments || payments.length === 0)
+    if (payment_mode === "paid" && payments.length === 0)
       throw new Error("At least one payment method is required.");
 
     const customer = await Customer.schema(schema).findByPk(customer_id, {
@@ -255,10 +268,12 @@ export const createSale = async (req, res) => {
         total_price: itemTotal,
       });
 
-      inventoryItem.quantity = stock.quantity;
-      inventoryItem.length_m = stock.length_m;
-      inventoryItem.status = stock.status;
-      await inventoryItem.save({ transaction: t });
+      if (!isProforma) {
+        inventoryItem.quantity = stock.quantity;
+        inventoryItem.length_m = stock.length_m;
+        inventoryItem.status = stock.status;
+        await inventoryItem.save({ transaction: t });
+      }
     }
 
     const totalPaid = payments.reduce((acc, p) => {
@@ -268,20 +283,12 @@ export const createSale = async (req, res) => {
 
     logger.info("Payment validation", {
       component: "sales",
+      payment_mode,
       totalPaid,
       grandTotal,
       difference: Math.abs(totalPaid - grandTotal),
       tolerance: 0.01,
     });
-
-    const tolerance = Math.max(0.01, grandTotal * 0.001);
-    const paymentDifference = Math.abs(totalPaid - grandTotal);
-
-    if (paymentDifference > tolerance) {
-      throw new Error(
-        `Payment mismatch. Total paid: ${totalPaid.toFixed(3)} KWD, Grand total: ${grandTotal.toFixed(3)} KWD, Difference: ${paymentDifference.toFixed(3)} KWD.`,
-      );
-    }
 
     if (isNaN(totalPaid) || isNaN(grandTotal)) {
       throw new Error(
@@ -289,6 +296,35 @@ export const createSale = async (req, res) => {
       );
     }
 
+    const tolerance = Math.max(0.01, grandTotal * 0.001);
+    const paymentDifference = Math.abs(totalPaid - grandTotal);
+
+    let invoiceStatus = "Paid";
+    if (isProforma) {
+      invoiceStatus = "Proforma";
+    } else if (payment_mode === "paid") {
+      if (paymentDifference > tolerance) {
+        throw new Error(
+          `Payment mismatch. Total paid: ${totalPaid.toFixed(3)} KWD, Grand total: ${grandTotal.toFixed(3)} KWD, Difference: ${paymentDifference.toFixed(3)} KWD.`,
+        );
+      }
+      invoiceStatus = "Paid";
+    } else {
+      if (totalPaid > grandTotal + tolerance) {
+        throw new Error(
+          `Paid amount (${totalPaid.toFixed(3)} KWD) cannot exceed invoice total (${grandTotal.toFixed(3)} KWD).`,
+        );
+      }
+      if (totalPaid <= 0.0005) {
+        invoiceStatus = "Unpaid";
+      } else if (paymentDifference <= tolerance) {
+        invoiceStatus = "Paid";
+      } else {
+        invoiceStatus = "Partially Paid";
+      }
+    }
+
+    const invoicePrefix = isProforma ? "PRF" : "INV";
     let invoiceNumber;
     if (invoiceBranchId) {
       let isUnique = false;
@@ -304,12 +340,12 @@ export const createSale = async (req, res) => {
         const seqRaw = results[0]?.[0]?.next_invoice_sequence;
         if (!seqRaw) {
           const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase();
-          invoiceNumber = `INV-${Date.now()}-${randomHex}`;
+          invoiceNumber = `${invoicePrefix}-${Date.now()}-${randomHex}`;
           break;
         }
 
         const seqNum = seqRaw - 1;
-        invoiceNumber = `INV-${invoiceBranchId}-${seqNum}`;
+        invoiceNumber = `${invoicePrefix}-${invoiceBranchId}-${seqNum}`;
 
         const existingInvoice = await Invoice.schema(schema).findOne({
           where: sequelize.where(
@@ -325,7 +361,7 @@ export const createSale = async (req, res) => {
       }
     } else {
       const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase();
-      invoiceNumber = `INV-${Date.now()}-${randomHex}`;
+      invoiceNumber = `${invoicePrefix}-${Date.now()}-${randomHex}`;
     }
     const newInvoice = await Invoice.schema(schema).create(
       {
@@ -334,6 +370,7 @@ export const createSale = async (req, res) => {
         total_meters: totalMeters,
         total_discount: totalDiscount,
         total_amount: grandTotal,
+        status: invoiceStatus,
         notes,
         branch_id: invoiceBranchId,
         created_by: req.user.id,
@@ -348,13 +385,15 @@ export const createSale = async (req, res) => {
       })),
       { transaction: t },
     );
-    await InvoicePayment.schema(schema).bulkCreate(
-      payments.map((payment) => ({
-        invoice_id: newInvoice.id,
-        ...payment,
-      })),
-      { transaction: t },
-    );
+    if (payments.length > 0) {
+      await InvoicePayment.schema(schema).bulkCreate(
+        payments.map((payment) => ({
+          invoice_id: newInvoice.id,
+          ...payment,
+        })),
+        { transaction: t },
+      );
+    }
 
     await t.commit();
     await invalidateDashboardCache(req.tenant.slug);

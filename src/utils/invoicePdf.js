@@ -175,8 +175,12 @@ export const generateInvoicePDF = async (
     boxWidth - padding * 2 - 2
   );
   invoiceBoxY += fieldSpacing + (salesmanLines.length - 1) * 3.0;
-  const paymentMethodsStr =
-    Array.isArray(invoice.payments) && invoice.payments.length > 0
+  const isProformaInvoice = invoice?.status === "Proforma";
+  const isUnpaidOrPartial =
+    invoice?.status === "Unpaid" || invoice?.status === "Partially Paid";
+  const paymentMethodsStr = isProformaInvoice
+    ? label("proformaInvoice", true)
+    : Array.isArray(invoice.payments) && invoice.payments.length > 0
       ? invoice.payments
           .map((p) => {
             const amount = safeNum(p.amount, 0).toFixed(3);
@@ -187,7 +191,9 @@ export const generateInvoicePDF = async (
               : `${methodAr}: ${amount}`;
           })
           .join(" ، ")
-      : toArabicPaymentMethod("Cash");
+      : isUnpaidOrPartial
+        ? label("unpaidCredit", true)
+        : toArabicPaymentMethod("Cash");
   const paymentLabelCalc = label("payment", true);
   const paymentTextCalc = `${paymentLabelCalc}: ${paymentMethodsStr}`;
   const paymentLines = doc.splitTextToSize(
@@ -566,15 +572,20 @@ export const generateInvoicePDF = async (
   );
   y += 4.5;
 
-  const paymentsList =
-    Array.isArray(invoice.payments) && invoice.payments.length > 0
+  const paymentsList = isProformaInvoice
+    ? []
+    : Array.isArray(invoice.payments) && invoice.payments.length > 0
       ? invoice.payments
-      : [{ method: "Cash", amount: safeNum(invoice.total_amount, 0) }];
+      : isUnpaidOrPartial
+        ? []
+        : [{ method: "Cash", amount: safeNum(invoice.total_amount, 0) }];
   const totalPaid = paymentsList.reduce(
     (sum, p) => sum + safeNum(p.amount, 0),
     0
   );
-  const remainingAmount = safeNum(invoice.total_amount, 0) - totalPaid;
+  const remainingAmount = isProformaInvoice
+    ? 0
+    : Math.max(0, safeNum(invoice.total_amount, 0) - totalPaid);
 
   const paymentHeaderHeight = 4.0;
   const rowSpacing = 3.2;

@@ -33,7 +33,15 @@ const Invoice = sequelize.define('Invoice', {
     type: DataTypes.STRING,
     defaultValue: 'Paid',
     validate: {
-      isIn: [['Paid', 'Void', 'Refunded', 'Partially Refunded']]
+      isIn: [[
+        'Paid',
+        'Partially Paid',
+        'Unpaid',
+        'Proforma',
+        'Void',
+        'Refunded',
+        'Partially Refunded',
+      ]]
     }
   },
   notes: {
