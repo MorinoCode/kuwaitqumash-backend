@@ -366,7 +366,7 @@ export const generateInvoicePDF = async (
   doc.setFontSize(5.0);
   doc.setTextColor(0, 0, 0);
 
-  let headerX = tableStartX + 0.5;
+  let headerX = tableStartX;
   const headerLabelsAr = [
     "#",
     "Item / الصنف",
@@ -374,7 +374,7 @@ export const generateInvoicePDF = async (
     "Fabric / القماش",
     "Meters / الأمتار",
     "Qty / الكمية",
-    "Price/m",
+    "Price / السعر",
     "Disc / الخصم",
     "Total / الإجمالي",
   ];
@@ -391,9 +391,9 @@ export const generateInvoicePDF = async (
     if (align === "center") {
       textX = headerX + width / 2;
     } else if (align === "right") {
-      textX = headerX + width - 0.5;
+      textX = headerX + width - 1.2;
     } else {
-      textX = headerX + 0.5;
+      textX = headerX + 1.0;
     }
 
     setArFont(true);
@@ -413,7 +413,7 @@ export const generateInvoicePDF = async (
       doc.setFontSize(5.0);
       doc.setTextColor(0, 0, 0);
 
-      let headerX2 = tableStartX + 0.5;
+      let headerX2 = tableStartX;
       headerLabelsAr.forEach((labelAr, lIdx) => {
         const width = colWidths[lIdx];
         const align =
@@ -426,9 +426,9 @@ export const generateInvoicePDF = async (
         if (align === "center") {
           textX = headerX2 + width / 2;
         } else if (align === "right") {
-          textX = headerX2 + width - 0.5;
+          textX = headerX2 + width - 1.2;
         } else {
-          textX = headerX2 + 0.5;
+          textX = headerX2 + 1.0;
         }
 
         setArFont(true);
@@ -473,10 +473,10 @@ export const generateInvoicePDF = async (
       item.fabric_type || inventoryItem.fabric_type,
     );
 
-    let cellX = tableStartX + 0.5;
+    let cellX = tableStartX;
     const rowData = [
       { text: String(idx + 1), align: "center", font: false },
-      { text: safeStr(arabicItemName, "-"), align: "right", font: false },
+      { text: safeStr(arabicItemName, "-"), align: "left", font: false },
       { text: itemCode, align: "center", font: false },
       {
         text: safeStr(arabicFabricType, "-"),
@@ -501,9 +501,9 @@ export const generateInvoicePDF = async (
       if (cell.align === "center") {
         textX = cellX + width / 2;
       } else if (cell.align === "right") {
-        textX = cellX + width - 0.5;
+        textX = cellX + width - 1.2;
       } else {
-        textX = cellX + 0.5;
+        textX = cellX + 1.0;
       }
 
       const cellText = String(cell.text);
