@@ -5,6 +5,10 @@ import router from "./sales.routes.js";
 const routes = [
   ["post", "/create"],
   ["get", "/email-status"],
+  ["get", "/shift-summary"],
+  ["get", "/shift-summary/pdf"],
+  ["post", "/shift-summary/send-email"],
+  ["post", "/shift-summary/send-whatsapp"],
   ["get", "/invoices"],
   ["get", "/invoices/:id/pdf"],
   ["get", "/invoices/:id/b2b-export"],

@@ -8,6 +8,8 @@ import {
   recordInvoicePaymentBody,
   convertProformaBody,
   sendInvoiceEmailBody,
+  sendShiftSummaryEmailBody,
+  sendShiftSummaryWhatsAppBody,
 } from '../../validations/sales.schemas.js';
 
 const router = express.Router();
@@ -18,6 +20,10 @@ router.use(protect);
 router.post('/create', validate(createSaleBody), salesController.createSale);
 
 router.get('/email-status', salesController.getEmailStatus);
+router.get('/shift-summary', salesController.getShiftSummary);
+router.get('/shift-summary/pdf', salesController.getShiftSummaryPDF);
+router.post('/shift-summary/send-email', validate(sendShiftSummaryEmailBody), salesController.sendShiftSummaryEmail);
+router.post('/shift-summary/send-whatsapp', validate(sendShiftSummaryWhatsAppBody), salesController.sendShiftSummaryWhatsApp);
 router.get('/invoices', salesController.getInvoices);
 router.get('/invoices/:id/pdf', salesController.getInvoicePDF);
 router.get('/invoices/:id/b2b-export', salesController.exportInvoiceB2B);

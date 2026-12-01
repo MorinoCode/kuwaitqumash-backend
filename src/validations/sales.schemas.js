@@ -144,3 +144,54 @@ export const sendInvoiceEmailBody = z
     save_to_customer: z.boolean().optional().default(false),
   })
   .strict();
+
+const shiftWindowFields = {
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD.")
+    .optional(),
+  start_time: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):([0-5]\d)$/, "Start time must be HH:MM.")
+    .optional(),
+  end_time: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):([0-5]\d)$/, "End time must be HH:MM.")
+    .optional(),
+  branch_id: z.union([z.coerce.number().int().positive(), z.literal("all"), z.null()]).optional(),
+  counted_cash: z
+    .union([z.coerce.number().min(0), z.string(), z.null()])
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === null || v === "") return null;
+      const n =
+        typeof v === "string" ? parseFloat(normalizeToLatinDigits(v)) : v;
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    }),
+};
+
+export const sendShiftSummaryEmailBody = z
+  .object({
+    ...shiftWindowFields,
+    email: z
+      .union([z.string().trim().max(255), z.null()])
+      .optional()
+      .transform((v) => {
+        if (v === undefined || v === null || v === "") return null;
+        return v.toLowerCase();
+      })
+      .refine(
+        (v) =>
+          v === null ||
+          /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/.test(v),
+        { message: "Please enter a valid email address." },
+      ),
+  })
+  .strict();
+
+export const sendShiftSummaryWhatsAppBody = z
+  .object({
+    ...shiftWindowFields,
+    phone: z.string().trim().max(50).optional().nullable(),
+  })
+  .strict();
