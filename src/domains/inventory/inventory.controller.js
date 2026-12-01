@@ -14,3 +14,10 @@ export {
   getCustomOptions,
   saveCustomOption,
 } from "./inventoryOptions.controller.js";
+export {
+  getBranchesDirectory,
+  getTransfers,
+  createTransfer,
+  receiveTransfer,
+  cancelTransfer,
+} from "./stockTransfer.controller.js";

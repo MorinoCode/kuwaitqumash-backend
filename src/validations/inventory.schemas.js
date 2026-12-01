@@ -62,3 +62,22 @@ const updateItemBase = {
 };
 
 export const updateItemBody = z.object(updateItemBase).strict();
+
+export const createTransferBody = z
+  .object({
+    from_branch_id: z.coerce.number().int().positive().optional().nullable(),
+    to_branch_id: z.coerce.number().int().positive(),
+    notes: z.string().max(1000).trim().optional().nullable(),
+    items: z
+      .array(
+        z
+          .object({
+            inventory_item_id: z.coerce.number().int().positive(),
+            meters: z.coerce.number().positive(),
+          })
+          .strict(),
+      )
+      .min(1, 'At least one item is required.')
+      .max(100),
+  })
+  .strict();

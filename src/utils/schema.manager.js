@@ -5,6 +5,8 @@ import User from "../domains/auth/user.model.js";
 import Branch from "../domains/store/branch.model.js";
 import InventoryItem from "../domains/inventory/item.model.js";
 import InventoryItemBranch from "../domains/inventory/item-branch.model.js";
+import StockTransfer from "../domains/inventory/stock-transfer.model.js";
+import StockTransferItem from "../domains/inventory/stock-transfer-item.model.js";
 import CustomInventoryOption from "../domains/inventory/custom-option.model.js";
 import Customer from "../domains/customers/customer.model.js";
 import CustomerTag from "../domains/customers/customer-tag.model.js";
@@ -42,6 +44,14 @@ export const createTenantSchema = async (tenantData, adminUserData) => {
       transaction: t,
     });
     await InventoryItemBranch.schema(schemaName).sync({
+      force: true,
+      transaction: t,
+    });
+    await StockTransfer.schema(schemaName).sync({
+      force: true,
+      transaction: t,
+    });
+    await StockTransferItem.schema(schemaName).sync({
       force: true,
       transaction: t,
     });
@@ -257,6 +267,51 @@ export const ensureTenantMigrations = async (schema) => {
     await sequelize.query(
       `CREATE INDEX IF NOT EXISTS idx_inventory_item_branches_branch_item
        ON "${schema}".inventory_item_branches (branch_id, inventory_item_id)`
+    );
+    await sequelize.query(
+      `CREATE TABLE IF NOT EXISTS "${schema}".stock_transfers (
+         id SERIAL PRIMARY KEY,
+         transfer_number VARCHAR(40) NOT NULL UNIQUE,
+         from_branch_id INTEGER NOT NULL REFERENCES "${schema}".branches(id),
+         to_branch_id INTEGER NOT NULL REFERENCES "${schema}".branches(id),
+         status VARCHAR(20) NOT NULL DEFAULT 'pending',
+         notes TEXT,
+         created_by INTEGER NOT NULL REFERENCES "${schema}".users(id),
+         received_by INTEGER REFERENCES "${schema}".users(id),
+         cancelled_by INTEGER REFERENCES "${schema}".users(id),
+         received_at TIMESTAMP WITH TIME ZONE,
+         cancelled_at TIMESTAMP WITH TIME ZONE,
+         created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+         updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+       )`
+    );
+    await sequelize.query(
+      `CREATE TABLE IF NOT EXISTS "${schema}".stock_transfer_items (
+         id SERIAL PRIMARY KEY,
+         transfer_id INTEGER NOT NULL REFERENCES "${schema}".stock_transfers(id) ON DELETE CASCADE,
+         source_item_id INTEGER NOT NULL REFERENCES "${schema}".inventory_items(id),
+         destination_item_id INTEGER REFERENCES "${schema}".inventory_items(id),
+         meters NUMERIC(12, 3) NOT NULL,
+         item_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+         created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+         updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+       )`
+    );
+    await sequelize.query(
+      `CREATE INDEX IF NOT EXISTS idx_stock_transfers_status_created
+       ON "${schema}".stock_transfers (status, created_at)`
+    );
+    await sequelize.query(
+      `CREATE INDEX IF NOT EXISTS idx_stock_transfers_from_branch
+       ON "${schema}".stock_transfers (from_branch_id, status)`
+    );
+    await sequelize.query(
+      `CREATE INDEX IF NOT EXISTS idx_stock_transfers_to_branch
+       ON "${schema}".stock_transfers (to_branch_id, status)`
+    );
+    await sequelize.query(
+      `CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_transfer
+       ON "${schema}".stock_transfer_items (transfer_id)`
     );
   } catch (error) {
     logger.warn("Tenant migration failed", {

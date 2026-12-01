@@ -4,7 +4,11 @@ import { resolveTenant } from '../../middlewares/tenant.middleware.js';
 import { protect } from '../../middlewares/auth.middleware.js';
 import { restrictTo } from '../../middlewares/role.middleware.js';
 import { validate } from '../../middlewares/validate.middleware.js';
-import { addItemBody, updateItemBody } from '../../validations/inventory.schemas.js';
+import {
+  addItemBody,
+  updateItemBody,
+  createTransferBody,
+} from '../../validations/inventory.schemas.js';
 
 const router = express.Router();
 
@@ -17,6 +21,32 @@ router.get('/custom-options', inventoryController.getCustomOptions);
 router.post('/custom-options',
   restrictTo('store_owner', 'branch_manager', 'sales_man'),
   inventoryController.saveCustomOption
+);
+
+router.get('/branches-directory',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.getBranchesDirectory
+);
+
+router.get('/transfers',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.getTransfers
+);
+
+router.post('/transfers',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  validate(createTransferBody),
+  inventoryController.createTransfer
+);
+
+router.post('/transfers/:id/receive',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.receiveTransfer
+);
+
+router.post('/transfers/:id/cancel',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.cancelTransfer
 );
 
 router.post('/',

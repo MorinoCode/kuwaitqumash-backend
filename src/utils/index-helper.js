@@ -129,6 +129,26 @@ const getIndexDefinitions = () => [
     table: "custom_inventory_options",
     columns: ["type", "fabric_type", "category"],
   },
+  {
+    name: "idx_stock_transfers_status_created",
+    table: "stock_transfers",
+    columns: ["status", "created_at"],
+  },
+  {
+    name: "idx_stock_transfers_from_branch",
+    table: "stock_transfers",
+    columns: ["from_branch_id", "status"],
+  },
+  {
+    name: "idx_stock_transfers_to_branch",
+    table: "stock_transfers",
+    columns: ["to_branch_id", "status"],
+  },
+  {
+    name: "idx_stock_transfer_items_transfer",
+    table: "stock_transfer_items",
+    columns: ["transfer_id"],
+  },
 ];
 
 const getSearchIndexDefinitions = () => [
