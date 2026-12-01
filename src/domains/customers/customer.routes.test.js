@@ -7,6 +7,8 @@ const routes = [
   ["post", "/tags"],
   ["put", "/tags/:tagId"],
   ["delete", "/tags/:tagId"],
+  ["post", "/import/check-duplicates"],
+  ["post", "/import"],
   ["get", "/"],
   ["get", "/:id"],
   ["get", "/:id/history"],

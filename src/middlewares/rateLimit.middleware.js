@@ -112,6 +112,29 @@ export const loginRateLimit = async (req, res, next) => {
   next();
 };
 
+export const customerImportRateLimit = async (req, res, next) => {
+  const tenantSlug = req.tenant?.slug || "unknown";
+  const userId = req.user?.id || req.ip || "unknown";
+  const isProduction = process.env.NODE_ENV === "production";
+  const maxAttempts = isProduction ? 30 : 120;
+  const windowMs = 10 * 60 * 1000;
+
+  const check = await bumpCounter(
+    "customer_import",
+    `${tenantSlug}:${userId}`,
+    maxAttempts,
+    windowMs,
+  );
+
+  if (check.limited) {
+    return res.status(429).json({
+      message: `Too many import requests. Please try again in ${check.remainingMinutes} minute(s).`,
+    });
+  }
+
+  next();
+};
+
 export const signupRateLimit = async (req, res, next) => {
 
   const ip = req.ip || req.connection.remoteAddress || "unknown";

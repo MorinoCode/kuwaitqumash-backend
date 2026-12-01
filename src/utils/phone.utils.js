@@ -20,6 +20,19 @@ export const normalizePhone = (phone) => {
   return normalized;
 };
 
+/**
+ * Canonical deduplication key for phone numbers (unifies Kuwait 8-digit local
+ * numbers with +965 / 00965 international variants so duplicates never slip through).
+ */
+export const canonicalizePhoneKey = (phone) => {
+  const digits = normalizePhone(phone);
+  if (!digits) return "";
+  if (digits.length === 8 && /^[24569]/.test(digits)) {
+    return `965${digits}`;
+  }
+  return digits;
+};
+
 export const isValidPhoneFormat = (phone) => {
   const normalized = normalizePhone(phone);
 

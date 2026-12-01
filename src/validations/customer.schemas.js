@@ -80,3 +80,35 @@ export const updateCustomerBody = z.object({
   tag_ids: tagIds,
   new_tags: inlineNewTags,
 }).strict();
+
+const importContactItem = z
+  .object({
+    full_name: z.string().trim().min(1).max(255),
+    phone: z.string().trim().min(1).max(50),
+    address: z.string().max(500).optional().nullable(),
+    notes: z.string().max(2000).optional().nullable(),
+    gender: gender.optional(),
+    type: customerType.optional(),
+  })
+  .strict();
+
+export const checkImportDuplicatesBody = z
+  .object({
+    phones: z.array(z.string().max(50)).max(5000),
+    branch_id: z.coerce.number().int().positive().optional().nullable(),
+  })
+  .strict();
+
+export const importCustomersBody = z
+  .object({
+    contacts: z
+      .array(importContactItem)
+      .min(1, 'At least one contact is required.')
+      .max(500, 'At most 500 contacts can be imported per batch.'),
+    branch_id: z.coerce.number().int().positive().optional().nullable(),
+    default_type: customerType.optional().default('Regular'),
+    tag_ids: tagIds,
+    new_tags: inlineNewTags,
+    tag_existing_duplicates: z.boolean().optional().default(false),
+  })
+  .strict();
