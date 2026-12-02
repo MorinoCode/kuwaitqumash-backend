@@ -179,4 +179,31 @@ describe("Integration: Auth, Multi-Tenant Isolation & Role RBAC", () => {
     // Salesman CAN view salesman dashboard
     assert.equal((await salesmanB2.get("/api/dashboard/salesman")).status, 200);
   });
+
+  it("allows dynamic localhost dev ports in CORS preflight and authenticates platform admin", async () => {
+    const preflight = await request(app)
+      .options("/api/admin/login")
+      .set("Origin", "http://localhost:5176")
+      .set("Access-Control-Request-Method", "POST");
+    assert.equal(preflight.headers["access-control-allow-origin"], "http://localhost:5176");
+
+    const badAdmin = await request(app)
+      .post("/api/admin/login")
+      .set("Origin", "http://localhost:5176")
+      .send({ email: "wrong@example.com", password: "wrong" });
+    assert.equal(badAdmin.status, 401);
+    assert.equal(badAdmin.headers["access-control-allow-origin"], "http://localhost:5176");
+
+    if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+      const okAdmin = await request(app)
+        .post("/api/admin/login")
+        .set("Origin", "http://localhost:5176")
+        .send({
+          email: process.env.ADMIN_EMAIL,
+          password: process.env.ADMIN_PASSWORD,
+        });
+      assert.equal(okAdmin.status, 200);
+      assert.ok(okAdmin.body?.data?.token || okAdmin.body?.token);
+    }
+  });
 });
