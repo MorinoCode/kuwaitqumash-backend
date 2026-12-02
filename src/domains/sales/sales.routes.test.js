@@ -10,6 +10,7 @@ const routes = [
   ["post", "/shift-summary/send-email"],
   ["post", "/shift-summary/send-whatsapp"],
   ["get", "/invoices"],
+  ["put", "/invoices/:id"],
   ["get", "/invoices/:id/pdf"],
   ["get", "/invoices/:id/b2b-export"],
   ["post", "/invoices/:id/payments"],

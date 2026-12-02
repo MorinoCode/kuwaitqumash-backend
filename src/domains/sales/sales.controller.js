@@ -22,3 +22,4 @@ export {
   convertProformaToInvoice,
   voidProformaInvoice,
 } from "./invoicePayments.controller.js";
+export { updateInvoice } from "./invoiceEdit.controller.js";

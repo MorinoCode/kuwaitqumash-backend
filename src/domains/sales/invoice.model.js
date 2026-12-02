@@ -59,6 +59,27 @@ const Invoice = sequelize.define('Invoice', {
   created_by: {
     type: DataTypes.INTEGER,
     allowNull: false
+  },
+  recorded_at: {
+    type: DataTypes.DATE,
+    allowNull: true
+  },
+  edited_at: {
+    type: DataTypes.DATE,
+    allowNull: true
+  },
+  edited_by: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  edit_reason: {
+    type: DataTypes.TEXT,
+    allowNull: true
+  },
+  edit_history: {
+    type: DataTypes.JSONB,
+    allowNull: false,
+    defaultValue: []
   }
 }, {
   tableName: 'invoices',

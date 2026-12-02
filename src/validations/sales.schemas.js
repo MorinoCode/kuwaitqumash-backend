@@ -81,6 +81,12 @@ export const createSaleBody = z
   .object({
     customer_id: z.coerce.number().int().positive("Customer ID is required."),
     branch_id: z.coerce.number().int().positive().optional(),
+    sale_date: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Sale date must be YYYY-MM-DD.")
+      .optional()
+      .nullable(),
     payment_mode: z
       .enum(["paid", "partial", "unpaid", "proforma"])
       .optional()
@@ -88,6 +94,22 @@ export const createSaleBody = z
     items: z.array(saleItem).min(1, "At least one item is required."),
     payments: z.array(payment).optional().default([]),
     notes: z.string().max(2000).optional().nullable(),
+  })
+  .strict();
+
+export const updateInvoiceBody = z
+  .object({
+    customer_id: z.coerce.number().int().positive("Customer ID is required.").optional(),
+    sale_date: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Sale date must be YYYY-MM-DD.")
+      .optional()
+      .nullable(),
+    items: z.array(saleItem).min(1, "At least one item is required.").optional(),
+    payments: z.array(payment).optional(),
+    notes: z.string().max(2000).optional().nullable(),
+    edit_reason: z.string().trim().max(500).optional().nullable(),
   })
   .strict();
 

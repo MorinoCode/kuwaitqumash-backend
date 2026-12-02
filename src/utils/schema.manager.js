@@ -329,6 +329,26 @@ export const ensureTenantMigrations = async (schema) => {
       `ALTER TABLE "${schema}".branches
        ADD COLUMN IF NOT EXISTS email_invoice_to_store_address VARCHAR(255)`
     );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".invoices
+       ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMP WITH TIME ZONE`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".invoices
+       ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP WITH TIME ZONE`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".invoices
+       ADD COLUMN IF NOT EXISTS edited_by INTEGER`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".invoices
+       ADD COLUMN IF NOT EXISTS edit_reason TEXT`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".invoices
+       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb`
+    );
   } catch (error) {
     logger.warn("Tenant migration failed", {
       component: "schema.manager",

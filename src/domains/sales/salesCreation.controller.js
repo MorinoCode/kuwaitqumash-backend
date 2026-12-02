@@ -18,6 +18,7 @@ import { Op } from "sequelize";
 import Branch from "../store/branch.model.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
 import { dispatchAutoInvoiceEmails } from "./salesEmail.controller.js";
+import { resolveValidatedSaleDate } from "./invoiceEdit.controller.js";
 
 export const createSale = async (req, res) => {
 
@@ -48,8 +49,11 @@ export const createSale = async (req, res) => {
       payments: rawPayments = [],
       notes,
       branch_id,
+      sale_date,
       payment_mode = "paid",
     } = req.body;
+    const { effectiveDate: invoiceCreatedAt, isBackdated } =
+      resolveValidatedSaleDate(sale_date, req.user.role);
     const isProforma = payment_mode === "proforma";
     const payments = isProforma
       ? []
@@ -375,6 +379,8 @@ export const createSale = async (req, res) => {
         notes,
         branch_id: invoiceBranchId,
         created_by: req.user.id,
+        createdAt: invoiceCreatedAt,
+        recorded_at: isBackdated ? new Date() : null,
       },
       { transaction: t },
     );
@@ -391,6 +397,7 @@ export const createSale = async (req, res) => {
         payments.map((payment) => ({
           invoice_id: newInvoice.id,
           ...payment,
+          createdAt: invoiceCreatedAt,
         })),
         { transaction: t },
       );
@@ -603,7 +610,7 @@ export const createSale = async (req, res) => {
       requestId: req.requestId,
     });
     const message = error.message || "Failed to create sale. Please try again.";
-    res.status(400).json({ message });
+    res.status(error.statusCode || 400).json({ message });
   }
 };
 
