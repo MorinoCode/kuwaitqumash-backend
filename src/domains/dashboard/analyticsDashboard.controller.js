@@ -170,7 +170,7 @@ export const getDashboardAnalytics = async (req, res) => {
                 INNER JOIN "${schema}".invoices inv2 ON it.invoice_id = inv2.id
                 LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
                 WHERE inv2.created_at BETWEEN :start AND :end
-                  AND inv2.status IN ('Paid', 'Partially Refunded')
+                  AND inv2.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
                   ${branchSql.replace(/inv\./g, "inv2.")}
               ), 0) AS total_cost,
               COALESCE((
@@ -178,12 +178,12 @@ export const getDashboardAnalytics = async (req, res) => {
                 FROM "${schema}".invoice_items it
                 INNER JOIN "${schema}".invoices inv2 ON it.invoice_id = inv2.id
                 WHERE inv2.created_at BETWEEN :start AND :end
-                  AND inv2.status IN ('Paid', 'Partially Refunded')
+                  AND inv2.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
                   ${branchSql.replace(/inv\./g, "inv2.")}
               ), 0) AS total_quantity
             FROM "${schema}".invoices inv
             WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
+              AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
               ${branchSql}
             `,
             { replacements: baseReplacements, type: sequelize.QueryTypes.SELECT },
@@ -250,13 +250,13 @@ export const getDashboardAnalytics = async (req, res) => {
               INNER JOIN "${schema}".invoices inv_sub ON it.invoice_id = inv_sub.id
               LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
               WHERE inv_sub.created_at BETWEEN :start AND :end
-                AND inv_sub.status IN ('Paid', 'Partially Refunded')
+                AND inv_sub.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
                 ${branchSql.replace(/inv\./g, "inv_sub.")}
               GROUP BY it.invoice_id
             ) item_costs ON item_costs.invoice_id = inv.id
             ${invoiceRefundJoinSql}
             WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
+              AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
               ${branchSql}
             GROUP BY DATE_TRUNC('${truncUnit}', inv.created_at AT TIME ZONE 'Asia/Kuwait')
             ORDER BY DATE_TRUNC('${truncUnit}', inv.created_at AT TIME ZONE 'Asia/Kuwait') ASC
@@ -276,7 +276,7 @@ export const getDashboardAnalytics = async (req, res) => {
             LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
             ${itemRefundJoinSql}
             WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
+              AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
               ${branchSql}
             GROUP BY COALESCE(NULLIF(ii.pattern, ''), COALESCE(it.fabric_type, ii.fabric_type, 'Other'))
             ORDER BY revenue DESC
@@ -296,7 +296,7 @@ export const getDashboardAnalytics = async (req, res) => {
             LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
             ${itemRefundJoinSql}
             WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
+              AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
               ${branchSql}
             GROUP BY COALESCE(it.fabric_type, ii.fabric_type, 'Other')
             ORDER BY revenue DESC
@@ -322,13 +322,13 @@ export const getDashboardAnalytics = async (req, res) => {
               INNER JOIN "${schema}".invoices inv_sub ON it.invoice_id = inv_sub.id
               LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
               WHERE inv_sub.created_at BETWEEN :start AND :end
-                AND inv_sub.status IN ('Paid', 'Partially Refunded')
+                AND inv_sub.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
                 ${branchSql.replace(/inv\./g, "inv_sub.")}
               GROUP BY it.invoice_id
             ) item_costs ON item_costs.invoice_id = inv.id
             ${invoiceRefundJoinSql}
             WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
+              AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
               ${branchSql}
             GROUP BY inv.branch_id, b.name
             ORDER BY revenue DESC
@@ -357,7 +357,7 @@ export const getDashboardAnalytics = async (req, res) => {
                   GROUP BY rp.method
                 ) rp_agg ON rp_agg.method::text = ip.method::text
                 WHERE inv.created_at BETWEEN :start AND :end
-                  AND inv.status IN ('Paid', 'Partially Refunded')
+                  AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
                   ${branchSql}
                 GROUP BY ip.method
                 ORDER BY amount DESC
@@ -384,7 +384,7 @@ export const getDashboardAnalytics = async (req, res) => {
                 ) item_costs ON item_costs.invoice_id = inv.id
                 ${invoiceRefundJoinSql}
                 WHERE inv.created_at BETWEEN :start AND :end
-                  AND inv.status IN ('Paid', 'Partially Refunded')
+                  AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
                   ${branchSql}
                 GROUP BY inv.created_by, u.full_name, u.username
                 ORDER BY revenue DESC
@@ -415,7 +415,7 @@ export const getDashboardAnalytics = async (req, res) => {
                     INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
                     WHERE it.inventory_item_id = ii.id
                       AND inv.created_at BETWEEN :start AND :end
-                      AND inv.status IN ('Paid', 'Partially Refunded')
+                      AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
                   )
                 ORDER BY tied_capital DESC
                 LIMIT 15
@@ -813,7 +813,7 @@ export const getTopItems = async (req, res) => {
         GROUP BY ri.invoice_item_id
       ) ref_item ON ref_item.invoice_item_id = it.id
       WHERE inv.created_at BETWEEN :startDate AND :endDate
-        AND inv.status IN ('Paid', 'Partially Refunded')
+        AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         ${branchSql}
       GROUP BY ii.id, ii.item_name, ii.pattern, ii.color, COALESCE(ii.fabric_type, it.fabric_type)
       HAVING GREATEST(0, COALESCE(SUM(it.total_price), 0) - COALESCE(SUM(ref_item.refunded_amount), 0)) > 0

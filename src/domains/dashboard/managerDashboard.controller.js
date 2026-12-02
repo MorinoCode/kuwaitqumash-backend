@@ -85,7 +85,7 @@ export const getManagerDashboard = async (req, res) => {
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :dateStart
           AND inv.created_at <= :dateEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         `,
         {
           replacements: { branchId, dateStart: todayStart, dateEnd: todayEnd },
@@ -115,7 +115,7 @@ export const getManagerDashboard = async (req, res) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: weekStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: ["Paid", "Partially Paid", "Unpaid", "Partially Refunded"] },
         },
         attributes: [
           [Sequelize.fn("date", Sequelize.col("created_at")), "date"],
@@ -130,7 +130,7 @@ export const getManagerDashboard = async (req, res) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: monthStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: ["Paid", "Partially Paid", "Unpaid", "Partially Refunded"] },
         },
         attributes: [
           [Sequelize.fn("date", Sequelize.col("created_at")), "date"],
@@ -153,7 +153,7 @@ export const getManagerDashboard = async (req, res) => {
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         GROUP BY it.fabric_type, it.color
         ORDER BY revenue DESC
       `,
@@ -175,7 +175,7 @@ export const getManagerDashboard = async (req, res) => {
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
           AND it.fabric_type IS NOT NULL
         GROUP BY it.fabric_type
         ORDER BY it.fabric_type ASC
@@ -190,7 +190,7 @@ export const getManagerDashboard = async (req, res) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.between]: [todayStart, todayEnd] },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: ["Paid", "Partially Paid", "Unpaid", "Partially Refunded"] },
         },
         attributes: [
           [Sequelize.col("Invoice.created_by"), "created_by"],
@@ -223,7 +223,7 @@ export const getManagerDashboard = async (req, res) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: weekStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: ["Paid", "Partially Paid", "Unpaid", "Partially Refunded"] },
         },
         attributes: [
           [Sequelize.col("Invoice.created_by"), "created_by"],
@@ -256,7 +256,7 @@ export const getManagerDashboard = async (req, res) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: monthStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: ["Paid", "Partially Paid", "Unpaid", "Partially Refunded"] },
         },
         attributes: [
           [Sequelize.col("Invoice.created_by"), "created_by"],
@@ -320,7 +320,7 @@ export const getManagerDashboard = async (req, res) => {
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         GROUP BY ii.id, ii.item_name, ii.pattern, ii.color, ii.length_m, ii.quantity, COALESCE(ii.fabric_type, it.fabric_type)
         ORDER BY revenue DESC
         LIMIT 10
@@ -335,7 +335,7 @@ export const getManagerDashboard = async (req, res) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.between]: [todayStart, todayEnd] },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: ["Paid", "Partially Paid", "Unpaid", "Partially Refunded"] },
         },
         attributes: [
           "customer_id",
@@ -420,7 +420,7 @@ export const getManagerDashboard = async (req, res) => {
       WHERE inv.branch_id = :branchId
         AND inv.created_at >= :dateStart
         AND inv.created_at <= :dateEnd
-        AND inv.status IN ('Paid', 'Partially Refunded')
+        AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
       `,
       {
         replacements: { branchId, dateStart: todayStart, dateEnd: todayEnd },
@@ -477,7 +477,7 @@ export const getManagerDashboard = async (req, res) => {
           WHERE inv.branch_id = :branchId
             AND inv.created_at >= :dateStart
             AND inv.created_at <= :dateEnd
-            AND inv.status IN ('Paid', 'Partially Refunded')
+            AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
           GROUP BY ip.method
           ORDER BY amount DESC
         `),
@@ -523,7 +523,7 @@ export const getManagerDashboard = async (req, res) => {
           WHERE inv.branch_id = :branchId
             AND inv.created_at >= :dateStart
             AND inv.created_at <= :dateEnd
-            AND inv.status IN ('Paid', 'Partially Refunded')
+            AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
           GROUP BY inv.created_by, u.full_name, u.username
           ORDER BY revenue DESC
           LIMIT 10
@@ -550,7 +550,7 @@ export const getManagerDashboard = async (req, res) => {
                 AND inv.branch_id = :branchId
                 AND inv.created_at >= :dateStart
                 AND inv.created_at <= :dateEnd
-                AND inv.status IN ('Paid', 'Partially Refunded')
+                AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
             )
           ORDER BY tied_capital DESC
           LIMIT 15

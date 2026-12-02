@@ -52,6 +52,7 @@ test("writes the Arabic header row", async () => {
     "التاريخ",
     "الوقت",
     "رقم الفاتورة",
+    "الحالة",
     "الفرع",
     "البائع",
     "اسم العميل",
@@ -59,6 +60,8 @@ test("writes the Arabic header row", async () => {
     "العنوان",
     "إجمالي الأمتار (متر)",
     "المبلغ الإجمالي (د.ك)",
+    "المدفوع (د.ك)",
+    "المتبقي (د.ك)",
     "طريقة الدفع",
   ]);
 });
@@ -69,11 +72,14 @@ test("fills the invoice row with three decimals", async () => {
   const values = [];
   sheet.getRow(2).eachCell((cell) => values.push(cell.value));
   assert.equal(values[2], "INV-1001");
-  assert.equal(values[3], "Salmiya");
-  assert.equal(values[4], "Ali");
-  assert.equal(values[8], "12.500");
-  assert.equal(values[9], "250.750");
-  assert.equal(values[10], "Cash:250.750");
+  assert.equal(values[3], "مدفوعة");
+  assert.equal(values[4], "Salmiya");
+  assert.equal(values[5], "Ali");
+  assert.equal(values[9], "12.500");
+  assert.equal(values[10], "250.750");
+  assert.equal(values[11], "250.750");
+  assert.equal(values[12], "0.000");
+  assert.equal(values[13], "نقدي: 250.750");
 });
 
 test("falls back to defaults for missing relations", async () => {
@@ -87,10 +93,11 @@ test("falls back to defaults for missing relations", async () => {
   ]);
   const values = [];
   workbook.worksheets[0].getRow(2).eachCell((cell) => values.push(cell.value));
-  assert.equal(values[3], "Main");
-  assert.equal(values[4], "Admin");
-  assert.equal(values[5], "-");
-  assert.equal(values[10], "Cash");
+  assert.equal(values[3], "مدفوعة");
+  assert.equal(values[4], "Main");
+  assert.equal(values[5], "Admin");
+  assert.equal(values[6], "-");
+  assert.equal(values[13], "-");
 });
 
 test("writes one row per invoice", async () => {

@@ -499,8 +499,11 @@ export const getInvoicePDF = async (req, res) => {
 export const downloadSalesExcel = async (req, res) => {
   try {
     const schema = req.tenant.db_schema;
-    const { branch_ids, branch_id, start_date, end_date } = req.query;
+    const { branch_ids, branch_id, start_date, end_date, include_proforma } = req.query;
     const whereClause = {};
+    if (String(include_proforma) !== "true") {
+      whereClause.status = { [Op.notIn]: ["Proforma", "Void"] };
+    }
 
     if (req.user.role === "store_owner") {
       const rawBranchFilter = branch_ids || branch_id;
@@ -555,6 +558,11 @@ export const downloadSalesExcel = async (req, res) => {
             model: User.schema(schema),
             as: "creator",
             attributes: ["full_name"],
+          },
+          {
+            model: Branch.schema(schema),
+            as: "branch",
+            attributes: ["name"],
           },
           { model: InvoicePayment.schema(schema), as: "payments" },
         ],
