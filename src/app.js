@@ -54,6 +54,7 @@ import salesRoutes from "./domains/sales/sales.routes.js";
 import refundRoutes from "./domains/sales/refund.routes.js";
 import managementRoutes from "./domains/management/management.routes.js";
 import dashboardRoutes from "./domains/dashboard/dashboard.routes.js";
+import accountingRoutes from "./domains/accounting/accounting.routes.js";
 
 import Tenant from "./domains/platform/tenant.model.js";
 import WhatsappConfig from "./domains/platform/whatsapp.config.model.js";
@@ -244,6 +245,7 @@ app.use("/api/sales", resolveTenant, protect, salesRoutes);
 app.use("/api/refunds", resolveTenant, protect, refundRoutes);
 app.use("/api/manage", resolveTenant, protect, managementRoutes);
 app.use("/api/dashboard", resolveTenant, protect, dashboardRoutes);
+app.use("/api/accounting", resolveTenant, protect, accountingRoutes);
 
 app.use((err, req, res, next) => {
 

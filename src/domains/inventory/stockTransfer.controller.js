@@ -10,8 +10,7 @@ import { applySaleToStock, applyRefundToStock } from "../../utils/stock.js";
 import { generateUniqueBarcode, generateUniqueSku } from "../../utils/barcode.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
 import logger from "../../utils/logger.js";
-
-const round3 = (val) => Math.round((Number(val) || 0) * 1000) / 1000;
+import { roundKwd, computeWeightedAverageCost } from "../../utils/filsMath.js";
 
 export const generateTransferNumber = () => {
   const now = new Date();
@@ -37,8 +36,8 @@ export const buildItemSnapshot = (item) => ({
       ? Number(item.roll_length_m)
       : null,
   min_stock_level: Number(item.min_stock_level) || 5,
-  cost_per_meter: Number(item.cost_per_meter) || 0,
-  price_per_meter: Number(item.price_per_meter) || 0,
+  cost_per_meter: roundKwd(item.cost_per_meter || 0),
+  price_per_meter: roundKwd(item.price_per_meter || 0),
   sku: item.sku || null,
   barcode: item.barcode || null,
   description: item.description || null,
@@ -49,9 +48,9 @@ export const mergeTransferItemsInput = (items = []) => {
   const map = new Map();
   for (const row of items) {
     const id = Number.parseInt(row.inventory_item_id, 10);
-    const meters = round3(row.meters);
+    const meters = roundKwd(row.meters);
     if (!Number.isInteger(id) || id <= 0 || !(meters > 0)) continue;
-    map.set(id, round3((map.get(id) || 0) + meters));
+    map.set(id, roundKwd((map.get(id) || 0) + meters));
   }
   return [...map.entries()]
     .sort((a, b) => a[0] - b[0])
@@ -305,6 +304,7 @@ export const createTransfer = async (req, res) => {
         preparedTransferItems.push({
           source_item_id: sourceItem.id,
           meters: reqItem.meters,
+          cost_per_meter: roundKwd(sourceItem.cost_per_meter || 0),
           item_snapshot: buildItemSnapshot(sourceItem),
         });
       }
@@ -409,7 +409,10 @@ export const receiveTransfer = async (req, res) => {
 
       for (const tItem of transferItems) {
         const snap = tItem.item_snapshot || {};
-        const incomingMeters = round3(tItem.meters);
+        const incomingMeters = roundKwd(tItem.meters);
+        const typedCost = roundKwd(tItem.cost_per_meter || 0);
+        const snapCost = roundKwd(snap.cost_per_meter || 0);
+        const incomingCost = typedCost > 0 ? typedCost : snapCost;
 
         // Smart deduplication: 1) match by canonical SKU in destination branch
         let destItem = null;
@@ -442,11 +445,21 @@ export const receiveTransfer = async (req, res) => {
         }
 
         if (destItem) {
+          const destQty = Math.max(0, Number.parseInt(destItem.quantity, 10) || 0);
+          const destPerRoll = Math.max(0, Number(destItem.length_m) || 0);
+          const destTotalMeters = roundKwd(destQty * destPerRoll);
+          const newWeightedCost = computeWeightedAverageCost(
+            destTotalMeters,
+            destItem.cost_per_meter,
+            incomingMeters,
+            incomingCost,
+          );
           const restored = applyRefundToStock(destItem, incomingMeters, 1);
           await destItem.update(
             {
               quantity: restored.quantity,
               length_m: restored.length_m,
+              cost_per_meter: newWeightedCost,
               status: "In Stock",
             },
             { transaction },
@@ -494,8 +507,8 @@ export const receiveTransfer = async (req, res) => {
               length_m: incomingMeters,
               quantity: 1,
               min_stock_level: Number(snap.min_stock_level) || 5,
-              cost_per_meter: Number(snap.cost_per_meter) || 0,
-              price_per_meter: Number(snap.price_per_meter) || 0,
+              cost_per_meter: incomingCost,
+              price_per_meter: roundKwd(snap.price_per_meter || 0),
               barcode: freshBarcode,
               sku: destSku,
               description: snap.description || null,

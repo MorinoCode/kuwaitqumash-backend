@@ -349,6 +349,32 @@ export const ensureTenantMigrations = async (schema) => {
       `ALTER TABLE "${schema}".invoices
        ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb`
     );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".invoices
+       ADD COLUMN IF NOT EXISTS converted_at TIMESTAMP WITH TIME ZONE`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".refund_items
+       ADD COLUMN IF NOT EXISTS cost_per_meter_snapshot NUMERIC(15, 3) NOT NULL DEFAULT 0`
+    );
+    await sequelize.query(
+      `UPDATE "${schema}".refund_items ri
+       SET cost_per_meter_snapshot = COALESCE(it.cost_per_meter_snapshot, 0)
+       FROM "${schema}".invoice_items it
+       WHERE ri.invoice_item_id = it.id
+         AND ri.cost_per_meter_snapshot = 0
+         AND COALESCE(it.cost_per_meter_snapshot, 0) > 0`
+    );
+    await sequelize.query(
+      `ALTER TABLE "${schema}".stock_transfer_items
+       ADD COLUMN IF NOT EXISTS cost_per_meter NUMERIC(15, 3) NOT NULL DEFAULT 0`
+    );
+    await sequelize.query(
+      `UPDATE "${schema}".stock_transfer_items
+       SET cost_per_meter = COALESCE(NULLIF(item_snapshot->>'cost_per_meter', '')::numeric, 0)
+       WHERE cost_per_meter = 0
+         AND COALESCE(NULLIF(item_snapshot->>'cost_per_meter', '')::numeric, 0) > 0`
+    );
   } catch (error) {
     logger.warn("Tenant migration failed", {
       component: "schema.manager",

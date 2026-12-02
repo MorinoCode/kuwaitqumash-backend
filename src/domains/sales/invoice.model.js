@@ -64,6 +64,10 @@ const Invoice = sequelize.define('Invoice', {
     type: DataTypes.DATE,
     allowNull: true
   },
+  converted_at: {
+    type: DataTypes.DATE,
+    allowNull: true
+  },
   edited_at: {
     type: DataTypes.DATE,
     allowNull: true
@@ -90,7 +94,8 @@ const Invoice = sequelize.define('Invoice', {
     { name: 'idx_invoices_created_at', fields: ['created_at'] },
     { name: 'idx_invoices_customer', fields: ['customer_id'] },
     { name: 'idx_invoices_status', fields: ['status'] },
-    { name: 'idx_invoices_status_created_at', fields: ['status', 'created_at'] }
+    { name: 'idx_invoices_status_created_at', fields: ['status', 'created_at'] },
+    { name: 'idx_invoices_branch_status_created', fields: ['branch_id', 'status', 'created_at'] }
   ]
 });
 

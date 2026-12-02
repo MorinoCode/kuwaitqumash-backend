@@ -38,6 +38,11 @@ const StockTransferItem = sequelize.define(
       type: DataTypes.DECIMAL(12, 3),
       allowNull: false,
     },
+    cost_per_meter: {
+      type: DataTypes.DECIMAL(15, 3),
+      allowNull: false,
+      defaultValue: 0,
+    },
     item_snapshot: {
       type: DataTypes.JSONB,
       allowNull: false,
@@ -49,7 +54,11 @@ const StockTransferItem = sequelize.define(
     timestamps: true,
     createdAt: "created_at",
     updatedAt: "updated_at",
-    indexes: [{ fields: ["transfer_id"] }],
+    indexes: [
+      { fields: ["transfer_id"] },
+      { fields: ["source_item_id"] },
+      { fields: ["destination_item_id"] },
+    ],
   },
 );
 

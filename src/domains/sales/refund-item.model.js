@@ -35,6 +35,11 @@ const RefundItem = sequelize.define(
       type: DataTypes.DECIMAL(15, 3),
       allowNull: false,
     },
+    cost_per_meter_snapshot: {
+      type: DataTypes.DECIMAL(15, 3),
+      allowNull: false,
+      defaultValue: 0,
+    },
   },
   {
     tableName: "refund_items",
@@ -43,6 +48,7 @@ const RefundItem = sequelize.define(
     indexes: [
       { name: "idx_refund_items_refund", fields: ["refund_id"] },
       { name: "idx_refund_items_invoice_item", fields: ["invoice_item_id"] },
+      { name: "idx_refund_items_inventory_item", fields: ["inventory_item_id"] },
     ],
   }
 );

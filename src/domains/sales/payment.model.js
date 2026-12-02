@@ -26,7 +26,12 @@ const InvoicePayment = sequelize.define('InvoicePayment', {
 }, {
   tableName: 'invoice_payments',
   underscored: true,
-  timestamps: true
+  timestamps: true,
+  indexes: [
+    { name: 'idx_invoice_payments_invoice', fields: ['invoice_id'] },
+    { name: 'idx_invoice_payments_created_at', fields: ['created_at'] },
+    { name: 'idx_invoice_payments_method_created', fields: ['method', 'created_at'] }
+  ]
 });
 
 export default InvoicePayment;

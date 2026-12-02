@@ -1,5 +1,7 @@
 import ExcelJS from "exceljs";
 import { toArabicPaymentMethod } from "./arabicInvoiceLocalization.js";
+import { formatFils, sumToFils, toFils } from "./filsMath.js";
+import { KUWAIT_TIMEZONE } from "./kuwaitTime.js";
 
 // The report is handed to Kuwaiti customers, so its headers are always Arabic.
 // A fabric shop sells by the metre, hence metres instead of the gold-shop grams.
@@ -57,18 +59,21 @@ const buildSalesExcelColumns = () =>
   }));
 
 const buildSalesExcelRow = (inv) => {
-  const invDate = new Date(inv.createdAt);
+  const invDate = inv.createdAt ? new Date(inv.createdAt) : null;
+  const hasValidDate = invDate && !Number.isNaN(invDate.getTime());
   const pays = Array.isArray(inv.payments) ? inv.payments : [];
-  const totalAmount = parseFloat(inv.total_amount || 0) || 0;
-  const paidAmount = pays.reduce((s, p) => s + (parseFloat(p.amount) || 0), 0);
+  const totalAmountFils = toFils(inv.total_amount);
+  const paidAmountFils = sumToFils(pays.map((p) => p.amount));
   const status = inv.status || "Paid";
   const nonCollectible = ["Proforma", "Void", "Refunded"].includes(status);
-  const balanceDue = nonCollectible ? 0 : Math.max(0, totalAmount - paidAmount);
+  const balanceDueFils = nonCollectible
+    ? 0
+    : Math.max(0, totalAmountFils - paidAmountFils);
   const paymentStr = pays.length
     ? pays
         .map(
           (p) =>
-            `${toArabicPaymentMethod(p.method)}: ${parseFloat(p.amount).toFixed(3)}`,
+            `${toArabicPaymentMethod(p.method)}: ${formatFils(toFils(p.amount))}`,
         )
         .join(" | ")
     : status === "Unpaid"
@@ -76,8 +81,12 @@ const buildSalesExcelRow = (inv) => {
       : "-";
 
   return {
-    date: invDate.toLocaleDateString(),
-    time: invDate.toLocaleTimeString(),
+    date: hasValidDate
+      ? invDate.toLocaleDateString("en-US", { timeZone: KUWAIT_TIMEZONE })
+      : "-",
+    time: hasValidDate
+      ? invDate.toLocaleTimeString("en-US", { timeZone: KUWAIT_TIMEZONE })
+      : "-",
     inv: inv.invoice_number,
     status: STATUS_AR[status] || status,
     branch: (inv.branch && inv.branch.name) || "Main",
@@ -86,9 +95,9 @@ const buildSalesExcelRow = (inv) => {
     phone: (inv.customer && inv.customer.phone) || "-",
     address: (inv.customer && inv.customer.address) || "-",
     meters: (parseFloat(inv.total_meters) || 0).toFixed(3),
-    amount: totalAmount.toFixed(3),
-    paid: paidAmount.toFixed(3),
-    balance: balanceDue.toFixed(3),
+    amount: formatFils(totalAmountFils),
+    paid: formatFils(paidAmountFils),
+    balance: formatFils(balanceDueFils),
     payment: paymentStr,
   };
 };

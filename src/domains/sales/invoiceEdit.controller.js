@@ -15,13 +15,20 @@ import { canBranchAccessItem } from "../inventory/inventorySharing.helper.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
 import { enrichInvoiceWithPaymentSummary } from "./invoicePayments.controller.js";
 import { getTodayKuwaitYmd } from "./shiftSummary.controller.js";
+import {
+  toFils,
+  fromFils,
+  roundKwd,
+  sumToFils,
+  computeLineGrossFils,
+} from "../../utils/filsMath.js";
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const SCHEMA_RE = /^[a-zA-Z0-9_]+$/;
 const SALESMAN_MAX_BACKDATE_DAYS = 30;
 const MAX_EDIT_HISTORY = 30;
-
-const round3 = (v) => Math.round((Number(v) || 0) * 1000) / 1000;
+const FILS_TOLERANCE = 1; // 1 fils = 0.001 KWD
+const INITIAL_PAYMENT_WINDOW_MS = 2 * 60 * 1000;
 
 const toKuwaitYmdFromDate = (d) => {
   const dt = d instanceof Date ? d : new Date(d);
@@ -188,7 +195,7 @@ export const updateInvoice = async (req, res) => {
         throw err;
       }
 
-      const previousTotal = round3(invoice.total_amount);
+      const previousTotal = roundKwd(invoice.total_amount);
       const previousStatus = invoice.status;
       const previousDateYmd = toKuwaitYmdFromDate(invoice.createdAt);
       const isProforma = invoice.status === "Proforma";
@@ -230,15 +237,25 @@ export const updateInvoice = async (req, res) => {
       }
 
       // 3. Reconcile items & inventory stock atomically if items were edited
-      let totalMeters = round3(invoice.total_meters);
-      let totalDiscount = round3(invoice.total_discount);
-      let grandTotal = round3(invoice.total_amount);
+      let totalMeters = roundKwd(invoice.total_meters);
+      let totalDiscountFils = toFils(invoice.total_discount);
+      let grandTotalFils = toFils(invoice.total_amount);
 
       if (Array.isArray(newItemsInput)) {
         const oldItems = await InvoiceItem.schema(schema).findAll({
           where: { invoice_id: invoice.id },
+          order: [["id", "ASC"]],
           transaction,
         });
+
+        // Preserve historical cost snapshots for items already on the invoice
+        const oldCostByInvId = new Map();
+        for (const oldItem of oldItems) {
+          const invId = Number(oldItem.inventory_item_id);
+          if (!oldCostByInvId.has(invId)) {
+            oldCostByInvId.set(invId, roundKwd(oldItem.cost_per_meter_snapshot ?? 0));
+          }
+        }
 
         const allInvIds = [
           ...new Set([
@@ -280,8 +297,8 @@ export const updateInvoice = async (req, res) => {
 
         // Step B: Validate & deduct new items
         totalMeters = 0;
-        totalDiscount = 0;
-        grandTotal = 0;
+        totalDiscountFils = 0;
+        grandTotalFils = 0;
         const replacementItems = [];
 
         for (const item of newItemsInput) {
@@ -321,16 +338,19 @@ export const updateInvoice = async (req, res) => {
             throw err;
           }
 
-          const lineDiscount = parseFloat(item.discount || 0);
-          const grossLine = round3(meters * pricePerMeter * quantity);
-          if (!Number.isFinite(lineDiscount) || lineDiscount < 0 || lineDiscount > grossLine) {
+          const rawDiscount = parseFloat(item.discount || 0);
+          const lineDiscountFils = toFils(rawDiscount);
+          const lineDiscount = fromFils(lineDiscountFils);
+          const grossLineFils = computeLineGrossFils(meters, pricePerMeter, quantity);
+          if (!Number.isFinite(rawDiscount) || rawDiscount < 0 || lineDiscountFils > grossLineFils) {
             const err = new Error(`Invalid discount for item ${item.id}.`);
             err.statusCode = 400;
             throw err;
           }
 
-          const itemTotal = round3(grossLine - lineDiscount);
-          if (!(itemTotal > 0)) {
+          const itemTotalFils = grossLineFils - lineDiscountFils;
+          const itemTotal = fromFils(itemTotalFils);
+          if (itemTotalFils <= 0) {
             const err = new Error(`Total price must be positive for item ${item.id}.`);
             err.statusCode = 400;
             throw err;
@@ -353,9 +373,13 @@ export const updateInvoice = async (req, res) => {
             dirtyInvIds.add(Number(invItem.id));
           }
 
-          totalMeters = round3(totalMeters + meters * quantity);
-          totalDiscount = round3(totalDiscount + lineDiscount);
-          grandTotal = round3(grandTotal + itemTotal);
+          totalMeters = roundKwd(totalMeters + meters * quantity);
+          totalDiscountFils += lineDiscountFils;
+          grandTotalFils += itemTotalFils;
+
+          const costSnapshot = oldCostByInvId.has(Number(invItem.id))
+            ? oldCostByInvId.get(Number(invItem.id))
+            : roundKwd(invItem.cost_per_meter || 0);
 
           replacementItems.push({
             invoice_id: invoice.id,
@@ -368,7 +392,7 @@ export const updateInvoice = async (req, res) => {
             color: invItem.color || null,
             unit: invItem.unit || "meter",
             meters,
-            cost_per_meter_snapshot: parseFloat(invItem.cost_per_meter || 0),
+            cost_per_meter_snapshot: costSnapshot,
             price_per_meter: pricePerMeter,
             discount: lineDiscount,
             total_price: itemTotal,
@@ -390,33 +414,97 @@ export const updateInvoice = async (req, res) => {
         });
       }
 
+      const totalDiscount = fromFils(totalDiscountFils);
+      const grandTotal = fromFils(grandTotalFils);
+
       // 4. Reconcile payments & recalculate status
       let nextStatus = invoice.status;
       if (!isProforma) {
-        let totalPaid = 0;
-        const tolerance = Math.max(0.01, grandTotal * 0.001);
+        const existingPayments = await InvoicePayment.schema(schema).findAll({
+          where: { invoice_id: invoice.id },
+          order: [["id", "ASC"]],
+          transaction,
+        });
+
+        const oldInvoiceCreatedAtMs = new Date(invoice.createdAt).getTime();
+        const isInitialPayment = (pay) => {
+          const pMs = new Date(pay?.createdAt).getTime();
+          return (
+            Number.isFinite(oldInvoiceCreatedAtMs) &&
+            Number.isFinite(pMs) &&
+            Math.abs(pMs - oldInvoiceCreatedAtMs) <= INITIAL_PAYMENT_WINDOW_MS
+          );
+        };
+        const hasSubsequentInstallments = existingPayments.some(
+          (p) => !isInitialPayment(p),
+        );
+
+        let totalPaidFils = 0;
 
         if (Array.isArray(newPaymentsInput)) {
-          const cleanPayments = newPaymentsInput
-            .filter((p) => parseFloat(p.amount) > 0)
+          const filteredPayments = newPaymentsInput
             .map((p) => ({
-              invoice_id: invoice.id,
               method: p.method,
-              amount: round3(p.amount),
+              amount: roundKwd(p.amount),
               reference_number: p.reference_number || null,
-              createdAt: targetCreatedAt,
-            }));
+            }))
+            .filter((p) => toFils(p.amount) > 0);
 
-          totalPaid = round3(
-            cleanPayments.reduce((acc, p) => acc + p.amount, 0),
-          );
-          if (totalPaid > grandTotal + tolerance) {
+          totalPaidFils = sumToFils(filteredPayments.map((p) => p.amount));
+          const totalPaid = fromFils(totalPaidFils);
+          if (totalPaidFils > grandTotalFils + FILS_TOLERANCE) {
             const err = new Error(
               `Total payments (${totalPaid.toFixed(3)} KWD) cannot exceed invoice total (${grandTotal.toFixed(3)} KWD).`,
             );
             err.statusCode = 400;
             throw err;
           }
+
+          const exactCountAndAmountsMatch =
+            filteredPayments.length === existingPayments.length &&
+            filteredPayments.every(
+              (p, idx) => toFils(p.amount) === toFils(existingPayments[idx].amount),
+            );
+
+          const cleanPayments = filteredPayments.map((p, idx) => {
+            let resolvedCreatedAt;
+            if (!dateChanged) {
+              if (exactCountAndAmountsMatch) {
+                resolvedCreatedAt = existingPayments[idx].createdAt;
+              } else if (
+                idx < existingPayments.length &&
+                toFils(p.amount) === toFils(existingPayments[idx].amount)
+              ) {
+                resolvedCreatedAt = existingPayments[idx].createdAt;
+              } else if (idx < existingPayments.length) {
+                resolvedCreatedAt = isInitialPayment(existingPayments[idx])
+                  ? targetCreatedAt
+                  : existingPayments[idx].createdAt;
+              } else {
+                resolvedCreatedAt = hasSubsequentInstallments
+                  ? new Date()
+                  : targetCreatedAt;
+              }
+            } else {
+              if (
+                idx < existingPayments.length &&
+                !isInitialPayment(existingPayments[idx]) &&
+                toFils(p.amount) === toFils(existingPayments[idx].amount)
+              ) {
+                resolvedCreatedAt = existingPayments[idx].createdAt;
+              } else {
+                resolvedCreatedAt = targetCreatedAt;
+              }
+            }
+
+            return {
+              invoice_id: invoice.id,
+              method: p.method,
+              amount: p.amount,
+              reference_number: p.reference_number,
+              createdAt: resolvedCreatedAt,
+            };
+          });
 
           await InvoicePayment.schema(schema).destroy({
             where: { invoice_id: invoice.id },
@@ -428,14 +516,9 @@ export const updateInvoice = async (req, res) => {
             });
           }
         } else {
-          const existingPayments = await InvoicePayment.schema(schema).findAll({
-            where: { invoice_id: invoice.id },
-            transaction,
-          });
-          totalPaid = round3(
-            existingPayments.reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0),
-          );
-          if (totalPaid > grandTotal + tolerance) {
+          totalPaidFils = sumToFils(existingPayments.map((p) => p.amount));
+          const totalPaid = fromFils(totalPaidFils);
+          if (totalPaidFils > grandTotalFils + FILS_TOLERANCE) {
             const err = new Error(
               `Existing payments (${totalPaid.toFixed(3)} KWD) exceed the new invoice total (${grandTotal.toFixed(3)} KWD). Please adjust payments as well.`,
             );
@@ -443,22 +526,33 @@ export const updateInvoice = async (req, res) => {
             throw err;
           }
           if (dateChanged && existingPayments.length > 0) {
-            // Keep same-day initial payments aligned with the moved invoice date
-            await sequelize.query(
-              `UPDATE "${schema}".invoice_payments
-               SET created_at = :newDate, updated_at = NOW()
-               WHERE invoice_id = :invoiceId`,
-              {
-                replacements: { newDate: targetCreatedAt, invoiceId: invoice.id },
-                transaction,
-              },
-            );
+            // Only shift initial checkout payments (within 2 minutes of original invoice createdAt);
+            // preserve timestamps of subsequent installment collections.
+            const initialPaymentIds = existingPayments
+              .filter((p) => isInitialPayment(p))
+              .map((p) => Number(p.id))
+              .filter((id) => Number.isInteger(id) && id > 0);
+            if (initialPaymentIds.length > 0) {
+              await sequelize.query(
+                `UPDATE "${schema}".invoice_payments
+                 SET created_at = :newDate, updated_at = NOW()
+                 WHERE invoice_id = :invoiceId AND id IN (:paymentIds)`,
+                {
+                  replacements: {
+                    newDate: targetCreatedAt,
+                    invoiceId: invoice.id,
+                    paymentIds: initialPaymentIds,
+                  },
+                  transaction,
+                },
+              );
+            }
           }
         }
 
-        if (totalPaid <= 0.0005) {
+        if (totalPaidFils <= 0) {
           nextStatus = "Unpaid";
-        } else if (Math.abs(totalPaid - grandTotal) <= tolerance) {
+        } else if (Math.abs(totalPaidFils - grandTotalFils) <= FILS_TOLERANCE) {
           nextStatus = "Paid";
         } else {
           nextStatus = "Partially Paid";

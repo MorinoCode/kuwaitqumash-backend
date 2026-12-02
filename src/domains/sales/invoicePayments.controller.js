@@ -12,21 +12,19 @@ import { canBranchAccessItem } from "../inventory/inventorySharing.helper.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
 import logger from "../../utils/logger.js";
 import { dispatchAutoInvoiceEmails } from "./salesEmail.controller.js";
+import { toFils, fromFils, roundKwd, sumToFils } from "../../utils/filsMath.js";
 
-const round3 = (val) => Math.round((Number(val) || 0) * 1000) / 1000;
+const FILS_TOLERANCE = 1; // 1 fils = 0.001 KWD
+const SCHEMA_RE = /^[a-zA-Z0-9_]+$/;
 
 export const computeInvoicePaymentTotals = (invoice, payments = []) => {
-  const totalAmount = round3(invoice?.total_amount ?? 0);
+  const totalFils = toFils(invoice?.total_amount ?? 0);
   const status = invoice?.status || "Paid";
-  const paidAmount = round3(
-    (payments || []).reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0),
-  );
+  const paidFils = sumToFils((payments || []).map((p) => p?.amount));
   const nonCollectible = ["Proforma", "Void", "Refunded"].includes(status);
-  const balanceDue = nonCollectible
-    ? 0
-    : round3(Math.max(0, totalAmount - paidAmount));
+  const balanceFils = nonCollectible ? 0 : Math.max(0, totalFils - paidFils);
 
-  return { paid_amount: paidAmount, balance_due: balanceDue };
+  return { paid_amount: fromFils(paidFils), balance_due: fromFils(balanceFils) };
 };
 
 export const enrichInvoiceWithPaymentSummary = (invoice) => {
@@ -58,8 +56,9 @@ export const recordInvoicePayment = async (req, res) => {
     }
 
     const { method, amount, reference_number, notes } = req.body;
-    const paymentAmount = round3(amount);
-    if (!(paymentAmount > 0)) {
+    const paymentAmountFils = toFils(amount);
+    const paymentAmount = fromFils(paymentAmountFils);
+    if (paymentAmountFils <= 0) {
       return res.status(400).json({ message: "Payment amount must be greater than zero." });
     }
 
@@ -94,13 +93,12 @@ export const recordInvoicePayment = async (req, res) => {
         transaction,
       });
 
-      const paidSoFar = round3(
-        existingPayments.reduce((s, p) => s + (parseFloat(p.amount) || 0), 0),
-      );
-      const totalAmount = round3(invoice.total_amount);
-      const remaining = round3(Math.max(0, totalAmount - paidSoFar));
+      const paidSoFarFils = sumToFils(existingPayments.map((p) => p.amount));
+      const totalAmountFils = toFils(invoice.total_amount);
+      const remainingFils = Math.max(0, totalAmountFils - paidSoFarFils);
+      const remaining = fromFils(remainingFils);
 
-      if (paymentAmount > remaining + 0.01) {
+      if (paymentAmountFils > remainingFils + FILS_TOLERANCE) {
         const err = new Error(
           `Payment (${paymentAmount.toFixed(3)} KWD) exceeds remaining balance (${remaining.toFixed(3)} KWD).`,
         );
@@ -108,23 +106,28 @@ export const recordInvoicePayment = async (req, res) => {
         throw err;
       }
 
-      await InvoicePayment.schema(schema).create(
-        {
-          invoice_id: invoice.id,
-          method,
-          amount: Math.min(paymentAmount, remaining),
-          reference_number: reference_number || null,
-        },
-        { transaction },
-      );
+      const appliedFils = Math.min(paymentAmountFils, remainingFils);
+      const appliedAmount = fromFils(appliedFils);
 
-      const newPaid = round3(paidSoFar + Math.min(paymentAmount, remaining));
-      const newBalance = round3(Math.max(0, totalAmount - newPaid));
-      const nextStatus = newBalance <= 0.01 ? "Paid" : "Partially Paid";
+      if (appliedFils > 0) {
+        await InvoicePayment.schema(schema).create(
+          {
+            invoice_id: invoice.id,
+            method,
+            amount: appliedAmount,
+            reference_number: reference_number || null,
+          },
+          { transaction },
+        );
+      }
+
+      const newPaidFils = paidSoFarFils + appliedFils;
+      const newBalanceFils = Math.max(0, totalAmountFils - newPaidFils);
+      const nextStatus = newBalanceFils <= FILS_TOLERANCE ? "Paid" : "Partially Paid";
 
       const updateFields = { status: nextStatus };
       if (notes && String(notes).trim()) {
-        const noteLine = `[Payment ${paymentAmount.toFixed(3)} KWD - ${method}] ${String(notes).trim()}`;
+        const noteLine = `[Payment ${appliedAmount.toFixed(3)} KWD - ${method}] ${String(notes).trim()}`;
         updateFields.notes = invoice.notes ? `${invoice.notes}\n${noteLine}` : noteLine;
       }
 
@@ -175,15 +178,21 @@ export const recordInvoicePayment = async (req, res) => {
 export const convertProformaToInvoice = async (req, res) => {
   try {
     const schema = req.tenant.db_schema;
+    if (!SCHEMA_RE.test(schema)) {
+      return res.status(400).json({ message: "Invalid tenant schema." });
+    }
     const invoiceId = Number.parseInt(req.params.id, 10);
     if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
       return res.status(400).json({ message: "Invalid invoice ID." });
     }
 
     const { payment_mode = "paid", payments: rawPayments = [], notes } = req.body;
-    const payments = (Array.isArray(rawPayments) ? rawPayments : []).filter(
-      (p) => parseFloat(p.amount) > 0,
-    );
+    const payments = (Array.isArray(rawPayments) ? rawPayments : [])
+      .map((p) => ({
+        ...p,
+        amount: roundKwd(p.amount),
+      }))
+      .filter((p) => toFils(p.amount) > 0);
 
     const convertedInvoice = await sequelize.transaction(async (transaction) => {
       const invoice = await Invoice.schema(schema).findByPk(invoiceId, {
@@ -280,17 +289,27 @@ export const convertProformaToInvoice = async (req, res) => {
           },
           { transaction },
         );
+
+        // Refresh cost_per_meter_snapshot at conversion time (when stock is actually deducted)
+        // so COGS matches Inventory Reduction under IAS 2 / IFRS 15.
+        const currentCost = roundKwd(invItem.cost_per_meter || 0);
+        if (toFils(line.cost_per_meter_snapshot) !== toFils(currentCost)) {
+          await line.update(
+            { cost_per_meter_snapshot: currentCost },
+            { transaction },
+          );
+        }
       }
 
-      const grandTotal = round3(invoice.total_amount);
-      const totalPaid = round3(
-        payments.reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0),
-      );
-      const tolerance = Math.max(0.01, grandTotal * 0.001);
+      const grandTotalFils = toFils(invoice.total_amount);
+      const grandTotal = fromFils(grandTotalFils);
+      const totalPaidFils = sumToFils(payments.map((p) => p.amount));
+      const totalPaid = fromFils(totalPaidFils);
+      const paymentDiffFils = Math.abs(totalPaidFils - grandTotalFils);
 
       let nextStatus = "Paid";
       if (payment_mode === "paid") {
-        if (Math.abs(totalPaid - grandTotal) > tolerance) {
+        if (paymentDiffFils > FILS_TOLERANCE) {
           const err = new Error(
             `Payment mismatch. Total paid: ${totalPaid.toFixed(3)} KWD, Grand total: ${grandTotal.toFixed(3)} KWD.`,
           );
@@ -299,29 +318,32 @@ export const convertProformaToInvoice = async (req, res) => {
         }
         nextStatus = "Paid";
       } else {
-        if (totalPaid > grandTotal + tolerance) {
+        if (totalPaidFils > grandTotalFils + FILS_TOLERANCE) {
           const err = new Error(
             `Paid amount (${totalPaid.toFixed(3)} KWD) cannot exceed invoice total (${grandTotal.toFixed(3)} KWD).`,
           );
           err.statusCode = 400;
           throw err;
         }
-        if (totalPaid <= 0.0005) {
+        if (totalPaidFils <= 0) {
           nextStatus = "Unpaid";
-        } else if (Math.abs(totalPaid - grandTotal) <= tolerance) {
+        } else if (paymentDiffFils <= FILS_TOLERANCE) {
           nextStatus = "Paid";
         } else {
           nextStatus = "Partially Paid";
         }
       }
 
+      const conversionTime = new Date();
+
       if (payments.length > 0) {
         await InvoicePayment.schema(schema).bulkCreate(
           payments.map((p) => ({
             invoice_id: invoice.id,
             method: p.method,
-            amount: round3(p.amount),
+            amount: roundKwd(p.amount),
             reference_number: p.reference_number || null,
+            createdAt: conversionTime,
           })),
           { transaction },
         );
@@ -347,9 +369,23 @@ export const convertProformaToInvoice = async (req, res) => {
         {
           invoice_number: finalInvoiceNumber,
           status: nextStatus,
+          converted_at: conversionTime,
+          pdf_path: null,
           ...(notes !== undefined ? { notes } : {}),
         },
         { transaction },
+      );
+
+      // Update created_at to conversion date so revenue recognition aligns with IFRS 15
+      // and matches InvoicePayment.createdAt
+      await sequelize.query(
+        `UPDATE "${schema}".invoices
+         SET created_at = :conversionTime, converted_at = :conversionTime, pdf_path = NULL, updated_at = NOW()
+         WHERE id = :invoiceId`,
+        {
+          replacements: { conversionTime, invoiceId: invoice.id },
+          transaction,
+        },
       );
 
       const reloaded = await Invoice.schema(schema).findByPk(invoice.id, {

@@ -16,8 +16,7 @@ import {
 } from "../../utils/barcode.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
 import logger from "../../utils/logger.js";
-
-const round3 = (val) => Math.round((Number(val) || 0) * 1000) / 1000;
+import { roundKwd, computeWeightedAverageCost } from "../../utils/filsMath.js";
 
 const CSV_COLUMNS = [
   "item_name",
@@ -70,7 +69,7 @@ export const buildB2BInventoryPayload = (
   source_invoice_number: sourceInvoiceNumber || undefined,
   items: items.map((it) => {
     const qty = Math.max(1, parseInt(it.quantity, 10) || 1);
-    const totalMeters = round3((Number(it.length_m) || 0) * qty);
+    const totalMeters = roundKwd((Number(it.length_m) || 0) * qty);
     return {
       item_name: it.item_name || it.fabric_type || "Fabric",
       item_name_ar: it.item_name_ar || null,
@@ -87,8 +86,8 @@ export const buildB2BInventoryPayload = (
           : null,
       length_m: totalMeters,
       min_stock_level: Number(it.min_stock_level) || 5,
-      cost_per_meter: includeCost ? round3(it.cost_per_meter) : 0,
-      price_per_meter: round3(it.price_per_meter),
+      cost_per_meter: includeCost ? roundKwd(it.cost_per_meter) : 0,
+      price_per_meter: roundKwd(it.price_per_meter),
       sku: it.sku || null,
       description: it.description || null,
       description_ar: it.description_ar || null,
@@ -108,14 +107,14 @@ export const buildB2BInvoiceItems = (invoiceItems = [], inventoryMap = new Map()
         ? inventoryMap.get(Number(line.inventory_item_id))
         : null;
       const qty = Math.max(1, parseInt(line.quantity, 10) || 1);
-      const lineMeters = round3((Number(line.meters) || 0) * qty);
+      const lineMeters = roundKwd((Number(line.meters) || 0) * qty);
       if (!(lineMeters > 0)) return null;
 
       const billedTotal = Number(line.total_price);
       const billedUnitPrice =
         Number.isFinite(billedTotal) && billedTotal >= 0
-          ? round3(billedTotal / lineMeters)
-          : round3(line.price_per_meter || line.unit_price || 0);
+          ? roundKwd(billedTotal / lineMeters)
+          : roundKwd(line.price_per_meter || line.unit_price || 0);
 
       return {
         item_name:
@@ -368,7 +367,7 @@ export const importInventory = async (req, res) => {
       for (const raw of items) {
         const fabricType = String(raw.fabric_type || "Fabric").trim().substring(0, 100);
         const itemName = String(raw.item_name || fabricType).trim().substring(0, 255);
-        const incomingMeters = round3(raw.length_m);
+        const incomingMeters = roundKwd(raw.length_m);
         if (!(incomingMeters > 0)) continue;
 
         const cleanSku = raw.sku ? normalizeSku(String(raw.sku)) : null;
@@ -383,17 +382,26 @@ export const importInventory = async (req, res) => {
         }
 
         if (existingBySku && merge_by_sku) {
+          const existingQty = Math.max(0, Number.parseInt(existingBySku.quantity, 10) || 0);
+          const existingPerRoll = Math.max(0, Number(existingBySku.length_m) || 0);
+          const existingMeters = roundKwd(existingQty * existingPerRoll);
+          const incomingCost = roundKwd(raw.cost_per_meter || 0);
+          const newWeightedCost = computeWeightedAverageCost(
+            existingMeters,
+            existingBySku.cost_per_meter,
+            incomingMeters,
+            incomingCost,
+          );
+
           const restored = applyRefundToStock(existingBySku, incomingMeters, 1);
           const updateFields = {
             quantity: restored.quantity,
             length_m: restored.length_m,
+            cost_per_meter: newWeightedCost,
             status: "In Stock",
           };
-          if (Number(raw.cost_per_meter) > 0) {
-            updateFields.cost_per_meter = round3(raw.cost_per_meter);
-          }
           if (Number(raw.price_per_meter) > 0) {
-            updateFields.price_per_meter = round3(raw.price_per_meter);
+            updateFields.price_per_meter = roundKwd(raw.price_per_meter);
           }
           await existingBySku.update(updateFields, { transaction });
           mergedCount += 1;
@@ -440,8 +448,8 @@ export const importInventory = async (req, res) => {
             length_m: incomingMeters,
             quantity: 1,
             min_stock_level: Number(raw.min_stock_level) || 5,
-            cost_per_meter: round3(raw.cost_per_meter || 0),
-            price_per_meter: round3(raw.price_per_meter || 0),
+            cost_per_meter: roundKwd(raw.cost_per_meter || 0),
+            price_per_meter: roundKwd(raw.price_per_meter || 0),
             barcode: freshBarcode,
             sku: finalSku,
             description: raw.description

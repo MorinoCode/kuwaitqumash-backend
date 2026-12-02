@@ -19,6 +19,13 @@ import Branch from "../store/branch.model.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
 import { dispatchAutoInvoiceEmails } from "./salesEmail.controller.js";
 import { resolveValidatedSaleDate } from "./invoiceEdit.controller.js";
+import {
+  toFils,
+  fromFils,
+  roundKwd,
+  sumToFils,
+  computeLineGrossFils,
+} from "../../utils/filsMath.js";
 
 export const createSale = async (req, res) => {
 
@@ -57,9 +64,12 @@ export const createSale = async (req, res) => {
     const isProforma = payment_mode === "proforma";
     const payments = isProforma
       ? []
-      : (Array.isArray(rawPayments) ? rawPayments : []).filter(
-          (p) => parseFloat(p.amount) > 0,
-        );
+      : (Array.isArray(rawPayments) ? rawPayments : [])
+          .map((p) => ({
+            ...p,
+            amount: roundKwd(p.amount),
+          }))
+          .filter((p) => toFils(p.amount) > 0);
 
     let invoiceBranchId;
     if (req.user.role === "store_owner") {
@@ -111,8 +121,8 @@ export const createSale = async (req, res) => {
     if (!customer) throw new Error("Customer not found.");
 
     let totalMeters = 0;
-    let totalDiscount = 0;
-    let grandTotal = 0;
+    let totalDiscountFils = 0;
+    let grandTotalFils = 0;
     const invoiceItemsData = [];
 
     // Pre-lock all cart inventory items in a single deterministic ascending-ID query
@@ -205,16 +215,18 @@ export const createSale = async (req, res) => {
         );
       }
 
-      const lineDiscount = parseFloat(item.discount || 0);
-      if (isNaN(lineDiscount) || lineDiscount < 0) {
+      const rawDiscount = parseFloat(item.discount || 0);
+      if (isNaN(rawDiscount) || rawDiscount < 0) {
         throw new Error(
           "Invalid discount for item " + (item.id || inventoryItem.id),
         );
       }
+      const lineDiscountFils = toFils(rawDiscount);
+      const lineDiscount = fromFils(lineDiscountFils);
 
-      const grossLine =
-        Math.round(meters * pricePerMeter * quantity * 1000) / 1000;
-      if (lineDiscount > grossLine) {
+      const grossLineFils = computeLineGrossFils(meters, pricePerMeter, quantity);
+      const grossLine = fromFils(grossLineFils);
+      if (lineDiscountFils > grossLineFils) {
         throw new Error(
           "Discount exceeds line total for item " +
             (item.id || inventoryItem.id),
@@ -236,15 +248,16 @@ export const createSale = async (req, res) => {
         );
       }
 
-      const itemTotal = Math.round((grossLine - lineDiscount) * 1000) / 1000;
-      if (!itemTotal || itemTotal <= 0) {
+      const itemTotalFils = grossLineFils - lineDiscountFils;
+      const itemTotal = fromFils(itemTotalFils);
+      if (itemTotalFils <= 0) {
         throw new Error(
           "Total price is required for item " + (item.id || inventoryItem.id),
         );
       }
 
       const clientTotal = parseFloat(item.total_price);
-      if (!isNaN(clientTotal) && Math.abs(clientTotal - itemTotal) > 0.01) {
+      if (!isNaN(clientTotal) && Math.abs(toFils(clientTotal) - itemTotalFils) > 10) {
         logger.warn("Line total mismatch, using server total", {
           component: "sales",
           item_id: item.id,
@@ -253,9 +266,9 @@ export const createSale = async (req, res) => {
         });
       }
 
-      totalMeters += meters * quantity;
-      totalDiscount += lineDiscount;
-      grandTotal += itemTotal;
+      totalMeters = roundKwd(totalMeters + meters * quantity);
+      totalDiscountFils += lineDiscountFils;
+      grandTotalFils += itemTotalFils;
 
       invoiceItemsData.push({
         inventory_item_id: inventoryItem.id,
@@ -267,7 +280,7 @@ export const createSale = async (req, res) => {
         color: inventoryItem.color || null,
         unit: inventoryItem.unit || "meter",
         meters,
-        cost_per_meter_snapshot: parseFloat(inventoryItem.cost_per_meter || 0),
+        cost_per_meter_snapshot: roundKwd(inventoryItem.cost_per_meter || 0),
         price_per_meter: pricePerMeter,
         discount: lineDiscount,
         total_price: itemTotal,
@@ -281,18 +294,21 @@ export const createSale = async (req, res) => {
       }
     }
 
-    const totalPaid = payments.reduce((acc, p) => {
-      const amount = parseFloat(p.amount);
-      return acc + (isNaN(amount) ? 0 : amount);
-    }, 0);
+    const totalDiscount = fromFils(totalDiscountFils);
+    const grandTotal = fromFils(grandTotalFils);
+    const totalPaidFils = sumToFils(payments.map((p) => p.amount));
+    const totalPaid = fromFils(totalPaidFils);
+    const FILS_TOLERANCE = 1; // 0.001 KWD = 1 fils
+    const paymentDiffFils = Math.abs(totalPaidFils - grandTotalFils);
+    const paymentDifference = fromFils(paymentDiffFils);
 
     logger.info("Payment validation", {
       component: "sales",
       payment_mode,
       totalPaid,
       grandTotal,
-      difference: Math.abs(totalPaid - grandTotal),
-      tolerance: 0.01,
+      difference: paymentDifference,
+      tolerance: 0.001,
     });
 
     if (isNaN(totalPaid) || isNaN(grandTotal)) {
@@ -301,28 +317,25 @@ export const createSale = async (req, res) => {
       );
     }
 
-    const tolerance = Math.max(0.01, grandTotal * 0.001);
-    const paymentDifference = Math.abs(totalPaid - grandTotal);
-
     let invoiceStatus = "Paid";
     if (isProforma) {
       invoiceStatus = "Proforma";
     } else if (payment_mode === "paid") {
-      if (paymentDifference > tolerance) {
+      if (paymentDiffFils > FILS_TOLERANCE) {
         throw new Error(
           `Payment mismatch. Total paid: ${totalPaid.toFixed(3)} KWD, Grand total: ${grandTotal.toFixed(3)} KWD, Difference: ${paymentDifference.toFixed(3)} KWD.`,
         );
       }
       invoiceStatus = "Paid";
     } else {
-      if (totalPaid > grandTotal + tolerance) {
+      if (totalPaidFils > grandTotalFils + FILS_TOLERANCE) {
         throw new Error(
           `Paid amount (${totalPaid.toFixed(3)} KWD) cannot exceed invoice total (${grandTotal.toFixed(3)} KWD).`,
         );
       }
-      if (totalPaid <= 0.0005) {
+      if (totalPaidFils <= 0) {
         invoiceStatus = "Unpaid";
-      } else if (paymentDifference <= tolerance) {
+      } else if (paymentDiffFils <= FILS_TOLERANCE) {
         invoiceStatus = "Paid";
       } else {
         invoiceStatus = "Partially Paid";
@@ -396,7 +409,9 @@ export const createSale = async (req, res) => {
       await InvoicePayment.schema(schema).bulkCreate(
         payments.map((payment) => ({
           invoice_id: newInvoice.id,
-          ...payment,
+          method: payment.method,
+          amount: roundKwd(payment.amount),
+          reference_number: payment.reference_number || null,
           createdAt: invoiceCreatedAt,
         })),
         { transaction: t },

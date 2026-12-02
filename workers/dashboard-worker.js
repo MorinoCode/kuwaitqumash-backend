@@ -16,6 +16,7 @@ import {
   startOfKuwaitDay,
   daysAgoKuwaitStart,
 } from "../src/utils/kuwaitTime.js";
+import { formatFils, toFils } from "../src/utils/filsMath.js";
 
 const CACHE_TTL = {
   TODAY: 3600,
@@ -23,6 +24,19 @@ const CACHE_TTL = {
   MONTHLY: 86400 * 7,
   LOW_STOCK: 3600,
 };
+
+const FINALIZED_INVOICE_STATUSES = [
+  "Paid",
+  "Partially Paid",
+  "Unpaid",
+  "Partially Refunded",
+  "Refunded",
+];
+const FINALIZED_INVOICE_STATUSES_SQL =
+  "'Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded', 'Refunded'";
+const KUWAIT_TREND_DATE_EXPR = Sequelize.literal(
+  "DATE(created_at AT TIME ZONE 'Asia/Kuwait')",
+);
 
 const aggregateOwnerDashboard = async (tenant) => {
   try {
@@ -33,6 +47,7 @@ const aggregateOwnerDashboard = async (tenant) => {
 
     const [
       [periodTotals = {}],
+      [periodRefunds = {}],
       [periodCost = {}],
       [inventoryTotals = {}],
       activeBranches,
@@ -54,7 +69,42 @@ const aggregateOwnerDashboard = async (tenant) => {
           COUNT(*)::int AS invoice_count
         FROM "${schema}".invoices inv
         WHERE inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+        `,
+        {
+          replacements: { todayStart },
+          type: sequelize.QueryTypes.SELECT,
+        },
+      ),
+      sequelize.query(
+        `
+        SELECT
+          COALESCE(SUM(r.total_amount), 0) AS refunded_amount,
+          COALESCE((
+            SELECT SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1))
+            FROM "${schema}".refund_items ri
+            INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
+            INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
+            WHERE r2.created_at >= :todayStart
+              AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+              AND r2.status = 'Completed'
+          ), 0) AS refunded_meters,
+          COALESCE((
+            SELECT SUM(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1))
+            FROM "${schema}".refund_items ri
+            INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
+            INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
+            LEFT JOIN "${schema}".invoice_items it ON ri.invoice_item_id = it.id
+            LEFT JOIN "${schema}".inventory_items ii ON ri.inventory_item_id = ii.id
+            WHERE r2.created_at >= :todayStart
+              AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+              AND r2.status = 'Completed'
+          ), 0) AS refunded_cost
+        FROM "${schema}".refunds r
+        INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
+        WHERE r.created_at >= :todayStart
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+          AND r.status = 'Completed'
         `,
         {
           replacements: { todayStart },
@@ -70,7 +120,7 @@ const aggregateOwnerDashboard = async (tenant) => {
         FROM "${schema}".invoice_items it
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         WHERE inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         `,
         {
           replacements: { todayStart },
@@ -80,11 +130,26 @@ const aggregateOwnerDashboard = async (tenant) => {
       sequelize.query(
         `
         SELECT
-          COALESCE(SUM(
-            COALESCE(length_m, 0) * COALESCE(cost_per_meter, 0) * COALESCE(quantity, 1)
+          COALESCE((
+            SELECT SUM(
+              COALESCE(length_m, 0) * COALESCE(cost_per_meter, 0) * COALESCE(quantity, 1)
+            )
+            FROM "${schema}".inventory_items
+            WHERE status IN ('In Stock', 'Reserved')
+          ), 0) + COALESCE((
+            SELECT SUM(
+              COALESCE(
+                NULLIF(sti.cost_per_meter, 0),
+                NULLIF(sti.item_snapshot->>'cost_per_meter', '')::numeric,
+                src.cost_per_meter,
+                0
+              ) * COALESCE(sti.meters, 0)
+            )
+            FROM "${schema}".stock_transfer_items sti
+            INNER JOIN "${schema}".stock_transfers st ON sti.transfer_id = st.id
+            LEFT JOIN "${schema}".inventory_items src ON sti.source_item_id = src.id
+            WHERE st.status = 'pending'
           ), 0) AS total_inventory_value
-        FROM "${schema}".inventory_items
-        WHERE status = 'In Stock'
         `,
         {
           type: sequelize.QueryTypes.SELECT,
@@ -97,33 +162,33 @@ const aggregateOwnerDashboard = async (tenant) => {
       Invoice.schema(schema).findAll({
         where: {
           createdAt: { [Op.gte]: weekStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
-          [Sequelize.fn("date", Sequelize.col("created_at")), "date"],
+          [KUWAIT_TREND_DATE_EXPR, "date"],
           [Sequelize.fn("sum", Sequelize.col("total_amount")), "revenue"],
         ],
-        group: [Sequelize.fn("date", Sequelize.col("created_at"))],
-        order: [[Sequelize.fn("date", Sequelize.col("created_at")), "ASC"]],
+        group: [KUWAIT_TREND_DATE_EXPR],
+        order: [[KUWAIT_TREND_DATE_EXPR, "ASC"]],
         raw: true,
       }),
       Invoice.schema(schema).findAll({
         where: {
           createdAt: { [Op.gte]: monthStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
-          [Sequelize.fn("date", Sequelize.col("created_at")), "date"],
+          [KUWAIT_TREND_DATE_EXPR, "date"],
           [Sequelize.fn("sum", Sequelize.col("total_amount")), "revenue"],
         ],
-        group: [Sequelize.fn("date", Sequelize.col("created_at"))],
-        order: [[Sequelize.fn("date", Sequelize.col("created_at")), "ASC"]],
+        group: [KUWAIT_TREND_DATE_EXPR],
+        order: [[KUWAIT_TREND_DATE_EXPR, "ASC"]],
         raw: true,
       }),
       Invoice.schema(schema).findAll({
         where: {
           createdAt: { [Op.gte]: todayStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
           "branch_id",
@@ -149,7 +214,7 @@ const aggregateOwnerDashboard = async (tenant) => {
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         INNER JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
         WHERE inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY it.fabric_type, ii.pattern
         ORDER BY revenue DESC
       `,
@@ -167,7 +232,7 @@ const aggregateOwnerDashboard = async (tenant) => {
         FROM "${schema}".invoice_items it
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         WHERE inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY it.fabric_type
         ORDER BY it.fabric_type ASC
       `,
@@ -190,7 +255,7 @@ const aggregateOwnerDashboard = async (tenant) => {
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         INNER JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
         WHERE inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY ii.id, ii.item_name, ii.pattern, it.fabric_type
         ORDER BY revenue DESC
         LIMIT 5
@@ -203,7 +268,7 @@ const aggregateOwnerDashboard = async (tenant) => {
       Invoice.schema(schema).findAll({
         where: {
           createdAt: { [Op.gte]: todayStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
           "customer_id",
@@ -238,16 +303,23 @@ const aggregateOwnerDashboard = async (tenant) => {
       }),
     ]);
 
-    const totalSalesToday = parseFloat(periodTotals.total_sales || 0);
-    const totalMetersToday = parseFloat(periodTotals.total_meters || 0);
-    const invoiceCountToday = parseInt(periodTotals.invoice_count || 0, 10);
-    const totalCostToday = parseFloat(periodCost.total_cost || 0);
-    const netProfitToday = totalSalesToday - totalCostToday;
-    const avgSaleValue =
-      invoiceCountToday > 0 ? totalSalesToday / invoiceCountToday : 0;
-    const totalInventoryValue = parseFloat(
-      inventoryTotals.total_inventory_value || 0,
+    const totalSalesFils = Math.max(
+      0,
+      toFils(periodTotals.total_sales) - toFils(periodRefunds.refunded_amount),
     );
+    const totalMetersToday = Math.max(
+      0,
+      parseFloat(periodTotals.total_meters || 0) - parseFloat(periodRefunds.refunded_meters || 0),
+    );
+    const invoiceCountToday = parseInt(periodTotals.invoice_count || 0, 10);
+    const totalCostFils = Math.max(
+      0,
+      toFils(periodCost.total_cost) - toFils(periodRefunds.refunded_cost),
+    );
+    const netProfitFils = totalSalesFils - totalCostFils;
+    const avgSaleValueFils =
+      invoiceCountToday > 0 ? Math.round(totalSalesFils / invoiceCountToday) : 0;
+    const totalInventoryValueFils = toFils(inventoryTotals.total_inventory_value);
 
     const categoryFabricWithProfit = categoryFabricSales.map((item) => ({
       name: item.name,
@@ -270,11 +342,11 @@ const aggregateOwnerDashboard = async (tenant) => {
 
     const dashboardData = {
       kpi: {
-        total_sales: totalSalesToday.toFixed(3),
-        net_profit: netProfitToday.toFixed(3),
+        total_sales: formatFils(totalSalesFils),
+        net_profit: formatFils(netProfitFils),
         total_meters: totalMetersToday.toFixed(3),
-        avg_sale_value: avgSaleValue.toFixed(3),
-        total_inventory_value: totalInventoryValue.toFixed(3),
+        avg_sale_value: formatFils(avgSaleValueFils),
+        total_inventory_value: formatFils(totalInventoryValueFils),
         active_branches: activeBranches,
         whatsapp_status: whatsappConfig?.session_status || "DISCONNECTED",
       },
@@ -315,15 +387,14 @@ const aggregateOwnerDashboard = async (tenant) => {
       last_updated: new Date().toISOString(),
     };
 
+    // Store under worker-owned key so we never overwrite the 8-day rolling `:today:today` controller cache.
     const cacheKey = `dashboard:owner:${tenant.slug}`;
-    const cacheKeyToday = `dashboard:owner:${tenant.slug}:today:today`;
     await cacheSet(cacheKey, dashboardData, CACHE_TTL.TODAY);
-    await cacheSet(cacheKeyToday, dashboardData, CACHE_TTL.TODAY);
 
     logger.info("Owner dashboard aggregated", {
       component: "worker",
       tenant: tenant.slug,
-      cacheKey: cacheKeyToday,
+      cacheKey,
     });
 
     return dashboardData;
@@ -347,6 +418,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
 
     const [
       [branchTotals = {}],
+      [branchRefunds = {}],
       [branchCost = {}],
       salesTrend7Days,
       salesTrend30Days,
@@ -368,7 +440,45 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         FROM "${schema}".invoices inv
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+        `,
+        {
+          replacements: { branchId, todayStart },
+          type: sequelize.QueryTypes.SELECT,
+        },
+      ),
+      sequelize.query(
+        `
+        SELECT
+          COALESCE(SUM(r.total_amount), 0) AS refunded_amount,
+          COALESCE((
+            SELECT SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1))
+            FROM "${schema}".refund_items ri
+            INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
+            INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
+            WHERE inv2.branch_id = :branchId
+              AND r2.created_at >= :todayStart
+              AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+              AND r2.status = 'Completed'
+          ), 0) AS refunded_meters,
+          COALESCE((
+            SELECT SUM(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1))
+            FROM "${schema}".refund_items ri
+            INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
+            INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
+            LEFT JOIN "${schema}".invoice_items it ON ri.invoice_item_id = it.id
+            LEFT JOIN "${schema}".inventory_items ii ON ri.inventory_item_id = ii.id
+            WHERE inv2.branch_id = :branchId
+              AND r2.created_at >= :todayStart
+              AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+              AND r2.status = 'Completed'
+          ), 0) AS refunded_cost
+        FROM "${schema}".refunds r
+        INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
+        WHERE inv.branch_id = :branchId
+          AND r.created_at >= :todayStart
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+          AND r.status = 'Completed'
         `,
         {
           replacements: { branchId, todayStart },
@@ -385,7 +495,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         `,
         {
           replacements: { branchId, todayStart },
@@ -396,28 +506,28 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: weekStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
-          [Sequelize.fn("date", Sequelize.col("created_at")), "date"],
+          [KUWAIT_TREND_DATE_EXPR, "date"],
           [Sequelize.fn("sum", Sequelize.col("total_amount")), "revenue"],
         ],
-        group: [Sequelize.fn("date", Sequelize.col("created_at"))],
-        order: [[Sequelize.fn("date", Sequelize.col("created_at")), "ASC"]],
+        group: [KUWAIT_TREND_DATE_EXPR],
+        order: [[KUWAIT_TREND_DATE_EXPR, "ASC"]],
         raw: true,
       }),
       Invoice.schema(schema).findAll({
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: monthStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
-          [Sequelize.fn("date", Sequelize.col("created_at")), "date"],
+          [KUWAIT_TREND_DATE_EXPR, "date"],
           [Sequelize.fn("sum", Sequelize.col("total_amount")), "revenue"],
         ],
-        group: [Sequelize.fn("date", Sequelize.col("created_at"))],
-        order: [[Sequelize.fn("date", Sequelize.col("created_at")), "ASC"]],
+        group: [KUWAIT_TREND_DATE_EXPR],
+        order: [[KUWAIT_TREND_DATE_EXPR, "ASC"]],
         raw: true,
       }),
       sequelize.query(
@@ -433,7 +543,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         INNER JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY it.fabric_type, ii.pattern
         ORDER BY revenue DESC
       `,
@@ -452,7 +562,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY it.fabric_type
         ORDER BY it.fabric_type ASC
       `,
@@ -465,7 +575,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: todayStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
           "created_by",
@@ -488,7 +598,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: weekStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
           "created_by",
@@ -511,7 +621,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: monthStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
           "created_by",
@@ -544,7 +654,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         INNER JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
         WHERE inv.branch_id = :branchId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY ii.id, ii.item_name, ii.pattern, it.fabric_type
         ORDER BY revenue DESC
         LIMIT 5
@@ -558,7 +668,7 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
         where: {
           branch_id: branchId,
           createdAt: { [Op.gte]: todayStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
           "customer_id",
@@ -594,21 +704,30 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
       }),
     ]);
 
-    const branchSalesToday = parseFloat(branchTotals.total_sales || 0);
-    const totalMetersToday = parseFloat(branchTotals.total_meters || 0);
+    const branchSalesFils = Math.max(
+      0,
+      toFils(branchTotals.total_sales) - toFils(branchRefunds.refunded_amount),
+    );
+    const totalMetersToday = Math.max(
+      0,
+      parseFloat(branchTotals.total_meters || 0) - parseFloat(branchRefunds.refunded_meters || 0),
+    );
     const invoiceCountToday = parseInt(branchTotals.invoice_count || 0, 10);
-    const totalCostToday = parseFloat(branchCost.total_cost || 0);
-    const netProfitToday = branchSalesToday - totalCostToday;
-    const avgSaleValue =
-      invoiceCountToday > 0 ? branchSalesToday / invoiceCountToday : 0;
+    const totalCostFils = Math.max(
+      0,
+      toFils(branchCost.total_cost) - toFils(branchRefunds.refunded_cost),
+    );
+    const netProfitFils = branchSalesFils - totalCostFils;
+    const avgSaleValueFils =
+      invoiceCountToday > 0 ? Math.round(branchSalesFils / invoiceCountToday) : 0;
 
     const dashboardData = {
       kpi: {
-        branch_sales: branchSalesToday.toFixed(3),
-        net_profit: netProfitToday.toFixed(3),
+        branch_sales: formatFils(branchSalesFils),
+        net_profit: formatFils(netProfitFils),
         total_meters: totalMetersToday.toFixed(3),
         invoice_count: invoiceCountToday,
-        avg_sale_value: avgSaleValue.toFixed(3),
+        avg_sale_value: formatFils(avgSaleValueFils),
         low_stock_count: lowStockItems.length,
       },
       charts: {
@@ -670,16 +789,15 @@ const aggregateManagerDashboard = async (tenant, branchId) => {
       last_updated: new Date().toISOString(),
     };
 
+    // Store under worker-owned key so we never overwrite the 8-day rolling `:today:today` controller cache.
     const cacheKey = `dashboard:manager:${tenant.slug}:${branchId}`;
-    const cacheKeyToday = `dashboard:manager:${tenant.slug}:${branchId}:today:today`;
     await cacheSet(cacheKey, dashboardData, CACHE_TTL.TODAY);
-    await cacheSet(cacheKeyToday, dashboardData, CACHE_TTL.TODAY);
 
     logger.info("Manager dashboard aggregated", {
       component: "worker",
       tenant: tenant.slug,
       branchId,
-      cacheKey: cacheKeyToday,
+      cacheKey,
     });
 
     return dashboardData;
@@ -703,6 +821,7 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
 
     const [
       [myTotals = {}],
+      [myRefunds = {}],
       [itemsTotals = {}],
       salesTrend7Days,
       categoryFabricSales,
@@ -718,7 +837,33 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
         FROM "${schema}".invoices inv
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+        `,
+        {
+          replacements: { userId, todayStart },
+          type: sequelize.QueryTypes.SELECT,
+        },
+      ),
+      sequelize.query(
+        `
+        SELECT
+          COALESCE(SUM(r.total_amount), 0) AS refunded_amount,
+          COALESCE((
+            SELECT SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1))
+            FROM "${schema}".refund_items ri
+            INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
+            INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
+            WHERE inv2.created_by = :userId
+              AND r2.created_at >= :todayStart
+              AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+              AND r2.status = 'Completed'
+          ), 0) AS refunded_meters
+        FROM "${schema}".refunds r
+        INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
+        WHERE inv.created_by = :userId
+          AND r.created_at >= :todayStart
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+          AND r.status = 'Completed'
         `,
         {
           replacements: { userId, todayStart },
@@ -732,7 +877,7 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         `,
         {
           replacements: { userId, todayStart },
@@ -743,14 +888,14 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
         where: {
           created_by: userId,
           createdAt: { [Op.gte]: weekStart },
-          status: { [Op.in]: ["Paid", "Partially Refunded"] },
+          status: { [Op.in]: FINALIZED_INVOICE_STATUSES },
         },
         attributes: [
-          [Sequelize.fn("date", Sequelize.col("created_at")), "date"],
+          [KUWAIT_TREND_DATE_EXPR, "date"],
           [Sequelize.fn("sum", Sequelize.col("total_amount")), "revenue"],
         ],
-        group: [Sequelize.fn("date", Sequelize.col("created_at"))],
-        order: [[Sequelize.fn("date", Sequelize.col("created_at")), "ASC"]],
+        group: [KUWAIT_TREND_DATE_EXPR],
+        order: [[KUWAIT_TREND_DATE_EXPR, "ASC"]],
         raw: true,
       }),
       sequelize.query(
@@ -766,7 +911,7 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
         INNER JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY it.fabric_type, ii.pattern
         ORDER BY revenue DESC
       `,
@@ -785,7 +930,7 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
         INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY it.fabric_type
         ORDER BY it.fabric_type ASC
       `,
@@ -808,7 +953,7 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
         INNER JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         GROUP BY ii.id, ii.item_name, ii.pattern, it.fabric_type
         ORDER BY revenue DESC
         LIMIT 5
@@ -820,20 +965,26 @@ const aggregateSalesmanDashboard = async (tenant, userId) => {
       ),
     ]);
 
-    const mySalesToday = parseFloat(myTotals.my_sales_today || 0);
-    const myMetersToday = parseFloat(myTotals.my_meters_today || 0);
+    const mySalesFils = Math.max(
+      0,
+      toFils(myTotals.my_sales_today) - toFils(myRefunds.refunded_amount),
+    );
+    const myMetersToday = Math.max(
+      0,
+      parseFloat(myTotals.my_meters_today || 0) - parseFloat(myRefunds.refunded_meters || 0),
+    );
     const myInvoiceCount = parseInt(myTotals.invoice_count || 0, 10);
     const itemsSoldCount = parseInt(itemsTotals.items_sold || 0, 10);
-    const avgSaleValue =
-      myInvoiceCount > 0 ? mySalesToday / myInvoiceCount : 0;
+    const avgSaleValueFils =
+      myInvoiceCount > 0 ? Math.round(mySalesFils / myInvoiceCount) : 0;
 
     const dashboardData = {
       kpi: {
-        my_sales_today: mySalesToday.toFixed(3),
+        my_sales_today: formatFils(mySalesFils),
         my_meters_today: myMetersToday.toFixed(2),
         invoice_count: myInvoiceCount,
         items_sold_count: itemsSoldCount,
-        avg_sale_value: avgSaleValue.toFixed(3),
+        avg_sale_value: formatFils(avgSaleValueFils),
       },
       charts: {
         sales_trend_7d: salesTrend7Days.map((d) => ({

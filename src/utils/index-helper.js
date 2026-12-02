@@ -149,6 +149,87 @@ const getIndexDefinitions = () => [
     table: "stock_transfer_items",
     columns: ["transfer_id"],
   },
+  // Fiscal-year accounting & IFRS/Qayd reconciliation indexes
+  {
+    name: "idx_invoices_branch_status_created",
+    table: "invoices",
+    columns: ["branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_invoice_payments_invoice",
+    table: "invoice_payments",
+    columns: ["invoice_id"],
+  },
+  {
+    name: "idx_invoice_payments_created_at",
+    table: "invoice_payments",
+    columns: ["created_at"],
+  },
+  {
+    name: "idx_invoice_payments_method_created",
+    table: "invoice_payments",
+    columns: ["method", "created_at"],
+  },
+  {
+    name: "idx_refunds_status_created",
+    table: "refunds",
+    columns: ["status", "created_at"],
+  },
+  {
+    name: "idx_refunds_branch_status_created",
+    table: "refunds",
+    columns: ["branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_refund_items_refund",
+    table: "refund_items",
+    columns: ["refund_id"],
+  },
+  {
+    name: "idx_refund_items_invoice_item",
+    table: "refund_items",
+    columns: ["invoice_item_id"],
+  },
+  {
+    name: "idx_refund_items_inventory_item",
+    table: "refund_items",
+    columns: ["inventory_item_id"],
+  },
+  {
+    name: "idx_refund_payments_refund",
+    table: "refund_payments",
+    columns: ["refund_id"],
+  },
+  {
+    name: "idx_refund_payments_created_at",
+    table: "refund_payments",
+    columns: ["created_at"],
+  },
+  {
+    name: "idx_refund_payments_method_created",
+    table: "refund_payments",
+    columns: ["method", "created_at"],
+  },
+  {
+    name: "idx_stock_transfers_from_status_created",
+    table: "stock_transfers",
+    columns: ["from_branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_stock_transfers_to_status_created",
+    table: "stock_transfers",
+    columns: ["to_branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_stock_transfer_items_source",
+    table: "stock_transfer_items",
+    columns: ["source_item_id"],
+  },
+  {
+    name: "idx_stock_transfer_items_dest",
+    table: "stock_transfer_items",
+    columns: ["destination_item_id"],
+  },
 ];
 
 const getSearchIndexDefinitions = () => [
