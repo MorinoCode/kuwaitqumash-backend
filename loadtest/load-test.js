@@ -8,7 +8,7 @@
  *   TOKEN=<jwt> TENANT=kuwaitqumash-fabrics INVOICE_ID=46 k6 run loads...
  *
  * Optional:
- *   BASE_URL (default http://127.0.0.1:4000), LIST_VUS, DASH_VUS, PDF_VUS,
+ *   BASE_URL (default http://127.0.0.1:4100), LIST_VUS, DASH_VUS, PDF_VUS,
  *   EXCEL_VUS, DURATION (default 30s)
  *
  * Notes:
@@ -22,7 +22,7 @@
 import http from "k6/http";
 import { check } from "k6";
 
-const BASE = __ENV.BASE_URL || "http://127.0.0.1:4000";
+const BASE = __ENV.BASE_URL || "http://127.0.0.1:4100";
 const TENANT = __ENV.TENANT || "kuwaitqumash-fabrics";
 const TOKEN = __ENV.TOKEN || "";
 const INVOICE_ID = __ENV.INVOICE_ID || "1";
