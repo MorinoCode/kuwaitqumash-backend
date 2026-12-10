@@ -10,6 +10,7 @@ import { generateInvoicePDF, streamSalesExcel } from "../../utils/invoiceGenerat
 import { Op } from "sequelize";
 import Branch from "../store/branch.model.js";
 import { startOfKuwaitDay, endOfKuwaitDay } from "../../utils/kuwaitTime.js";
+import { enrichInvoiceWithPaymentSummary } from "./invoicePayments.controller.js";
 
 export const getInvoices = async (req, res) => {
   try {
@@ -18,6 +19,7 @@ export const getInvoices = async (req, res) => {
       branch_id,
       branch_ids,
       search,
+      status,
       date,
       start_date,
       end_date,
@@ -26,6 +28,23 @@ export const getInvoices = async (req, res) => {
     } = req.query;
 
     const whereClause = {};
+
+    const ALLOWED_STATUSES = [
+      "Paid",
+      "Partially Paid",
+      "Unpaid",
+      "Proforma",
+      "Void",
+      "Refunded",
+      "Partially Refunded",
+    ];
+    if (status && status !== "All" && status !== "all") {
+      if (String(status).toLowerCase() === "outstanding") {
+        whereClause.status = { [Op.in]: ["Unpaid", "Partially Paid"] };
+      } else if (ALLOWED_STATUSES.includes(String(status))) {
+        whereClause.status = String(status);
+      }
+    }
 
     if (req.user.role === "store_owner") {
 
@@ -123,6 +142,19 @@ export const getInvoices = async (req, res) => {
         }
       }
 
+      if (whereClause.status) {
+        if (Array.isArray(whereClause.status[Op.in])) {
+          const placeholders = whereClause.status[Op.in]
+            .map(() => `$${paramIndex++}`)
+            .join(",");
+          params.push(...whereClause.status[Op.in]);
+          conditions.push(`i.status IN (${placeholders})`);
+        } else {
+          conditions.push(`i.status = $${paramIndex++}`);
+          params.push(whereClause.status);
+        }
+      }
+
       if (whereClause.createdAt) {
         if (whereClause.createdAt[Op.between]) {
           conditions.push(
@@ -180,6 +212,11 @@ export const getInvoices = async (req, res) => {
         "notes",
         "createdAt",
         "updatedAt",
+        "recorded_at",
+        "edited_at",
+        "edited_by",
+        "edit_reason",
+        "edit_history",
         "branch_id",
         "customer_id",
         "created_by",
@@ -188,7 +225,7 @@ export const getInvoices = async (req, res) => {
         {
           model: Customer.schema(schema),
           as: "customer",
-          attributes: ["full_name", "phone"],
+          attributes: ["full_name", "phone", "email"],
           required: false,
         },
         {
@@ -196,23 +233,76 @@ export const getInvoices = async (req, res) => {
           as: "creator",
           attributes: ["full_name"],
         },
+        {
+          model: InvoicePayment.schema(schema),
+          as: "payments",
+          attributes: ["id", "method", "amount", "reference_number", "createdAt"],
+        },
       ],
       order: [["createdAt", "DESC"]],
       limit: limitNum,
       offset: offset,
     };
 
-    const [totalCount, invoices] = await Promise.all([
+    // Fast single-query outstanding receivables summary for the active branch scope
+    const outstandingBranchCond = [];
+    const outstandingParams = [];
+    if (whereClause.branch_id) {
+      if (Array.isArray(whereClause.branch_id[Op.in])) {
+        const ph = whereClause.branch_id[Op.in]
+          .map((_, idx) => `$${idx + 1}`)
+          .join(",");
+        outstandingParams.push(...whereClause.branch_id[Op.in]);
+        outstandingBranchCond.push(`i.branch_id IN (${ph})`);
+      } else {
+        outstandingParams.push(whereClause.branch_id);
+        outstandingBranchCond.push(`i.branch_id = $1`);
+      }
+    }
+    const outstandingWhere = [
+      `i.status IN ('Unpaid', 'Partially Paid')`,
+      ...outstandingBranchCond,
+    ].join(" AND ");
+
+    const outstandingSummaryPromise = sequelize
+      .query(
+        `
+        SELECT
+          COUNT(*)::int AS outstanding_count,
+          COALESCE(SUM(GREATEST(0, i.total_amount - COALESCE(p.paid, 0))), 0)::numeric(15,3) AS outstanding_balance
+        FROM "${schema}".invoices i
+        LEFT JOIN (
+          SELECT invoice_id, SUM(amount) AS paid
+          FROM "${schema}".invoice_payments
+          GROUP BY invoice_id
+        ) p ON p.invoice_id = i.id
+        WHERE ${outstandingWhere}
+        `,
+        {
+          bind: outstandingParams,
+          type: sequelize.QueryTypes.SELECT,
+        },
+      )
+      .then((rows) => ({
+        outstanding_count: Number(rows[0]?.outstanding_count || 0),
+        outstanding_balance: parseFloat(rows[0]?.outstanding_balance || 0),
+      }))
+      .catch(() => ({ outstanding_count: 0, outstanding_balance: 0 }));
+
+    const [totalCount, rawInvoices, summary] = await Promise.all([
       countPromise,
       Invoice.schema(schema).findAll(findOptions),
+      outstandingSummaryPromise,
     ]);
 
+    const invoices = rawInvoices.map(enrichInvoiceWithPaymentSummary);
     const totalPages = Math.ceil(totalCount / limitNum);
 
     res.json({
       success: true,
       data: invoices,
       count: invoices.length,
+      summary,
       pagination: {
         currentPage: pageNum,
         totalPages: totalPages,
@@ -266,7 +356,7 @@ export const getInvoiceById = async (req, res) => {
       return res.status(403).json({ message: "Access denied to this invoice" });
     }
 
-    res.json({ success: true, data: invoice });
+    res.json({ success: true, data: enrichInvoiceWithPaymentSummary(invoice) });
   } catch (error) {
     logger.error("Get invoice PDF error", {
       component: "sales",
@@ -322,7 +412,16 @@ export const getInvoicePDF = async (req, res) => {
       inventoryItemIds.length > 0
         ? await InventoryItem.schema(schema).findAll({
             where: { id: { [Op.in]: inventoryItemIds } },
-            attributes: ["id", "barcode", "rfid_tag", "quantity"],
+            attributes: [
+              "id",
+              "barcode",
+              "rfid_tag",
+              "quantity",
+              "item_name_ar",
+              "fabric_type",
+              "pattern",
+              "color",
+            ],
           })
         : [];
 
@@ -400,8 +499,11 @@ export const getInvoicePDF = async (req, res) => {
 export const downloadSalesExcel = async (req, res) => {
   try {
     const schema = req.tenant.db_schema;
-    const { branch_ids, branch_id, start_date, end_date } = req.query;
+    const { branch_ids, branch_id, start_date, end_date, include_proforma } = req.query;
     const whereClause = {};
+    if (String(include_proforma) !== "true") {
+      whereClause.status = { [Op.notIn]: ["Proforma", "Void"] };
+    }
 
     if (req.user.role === "store_owner") {
       const rawBranchFilter = branch_ids || branch_id;
@@ -456,6 +558,11 @@ export const downloadSalesExcel = async (req, res) => {
             model: User.schema(schema),
             as: "creator",
             attributes: ["full_name"],
+          },
+          {
+            model: Branch.schema(schema),
+            as: "branch",
+            attributes: ["name"],
           },
           { model: InvoicePayment.schema(schema), as: "payments" },
         ],

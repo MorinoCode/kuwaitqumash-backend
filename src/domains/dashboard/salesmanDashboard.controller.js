@@ -65,7 +65,7 @@ export const getSalesmanDashboard = async (req, res) => {
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         `,
         {
           replacements: { userId, todayStart, todayEnd },
@@ -108,7 +108,7 @@ export const getSalesmanDashboard = async (req, res) => {
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         `,
         {
           replacements: { userId, todayStart, todayEnd },
@@ -123,7 +123,7 @@ export const getSalesmanDashboard = async (req, res) => {
         FROM "${schema}".invoices inv
         WHERE inv.created_by = :userId
           AND inv.created_at >= :weekStart
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         GROUP BY (inv.created_at AT TIME ZONE 'Asia/Kuwait')::date
         ORDER BY (inv.created_at AT TIME ZONE 'Asia/Kuwait')::date ASC
         `,
@@ -144,7 +144,7 @@ export const getSalesmanDashboard = async (req, res) => {
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         GROUP BY it.fabric_type, it.color
         ORDER BY revenue DESC
         `,
@@ -165,7 +165,7 @@ export const getSalesmanDashboard = async (req, res) => {
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
           AND it.fabric_type IS NOT NULL
         GROUP BY it.fabric_type
         ORDER BY it.fabric_type ASC
@@ -191,7 +191,7 @@ export const getSalesmanDashboard = async (req, res) => {
         WHERE inv.created_by = :userId
           AND inv.created_at >= :todayStart
           AND inv.created_at <= :todayEnd
-          AND inv.status IN ('Paid', 'Partially Refunded')
+          AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
         GROUP BY ii.id, ii.item_name, it.fabric_type, it.color, ii.fabric_type, ii.color
         ORDER BY revenue DESC
         LIMIT 5
@@ -215,7 +215,7 @@ export const getSalesmanDashboard = async (req, res) => {
           FROM "${schema}".invoices inv
           LEFT JOIN "${schema}".customers c ON c.id = inv.customer_id
           WHERE inv.created_by = :userId
-            AND inv.status IN ('Paid', 'Partially Refunded')
+            AND inv.status IN ('Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded')
           ORDER BY inv.created_at DESC
           LIMIT 8
           `,

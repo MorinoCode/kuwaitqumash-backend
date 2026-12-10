@@ -9,12 +9,23 @@ import Customer from "../customers/customer.model.js";
 import User from "../auth/user.model.js";
 import logger from "../../utils/logger.js";
 import { applySaleToStock } from "../../utils/stock.js";
+import { buildAutoArabicItemName } from "../../utils/arabicInvoiceLocalization.js";
+import { canBranchAccessItem } from "../inventory/inventorySharing.helper.js";
 import { generateInvoicePDF } from "../../utils/invoiceGenerator.js";
 import { enqueueTransactionalDocument } from "../../queues/whatsapp.queue.js";
 import { isRedisEnabled } from "../../config/redis.js";
 import { Op } from "sequelize";
 import Branch from "../store/branch.model.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
+import { dispatchAutoInvoiceEmails } from "./salesEmail.controller.js";
+import { resolveValidatedSaleDate } from "./invoiceEdit.controller.js";
+import {
+  toFils,
+  fromFils,
+  roundKwd,
+  sumToFils,
+  computeLineGrossFils,
+} from "../../utils/filsMath.js";
 
 export const createSale = async (req, res) => {
 
@@ -39,7 +50,26 @@ export const createSale = async (req, res) => {
     await sequelize.query(`SET LOCAL search_path TO "${schema}", public`, {
       transaction: t,
     });
-    const { customer_id, items, payments, notes, branch_id } = req.body;
+    const {
+      customer_id,
+      items,
+      payments: rawPayments = [],
+      notes,
+      branch_id,
+      sale_date,
+      payment_mode = "paid",
+    } = req.body;
+    const { effectiveDate: invoiceCreatedAt, isBackdated } =
+      resolveValidatedSaleDate(sale_date, req.user.role);
+    const isProforma = payment_mode === "proforma";
+    const payments = isProforma
+      ? []
+      : (Array.isArray(rawPayments) ? rawPayments : [])
+          .map((p) => ({
+            ...p,
+            amount: roundKwd(p.amount),
+          }))
+          .filter((p) => toFils(p.amount) > 0);
 
     let invoiceBranchId;
     if (req.user.role === "store_owner") {
@@ -82,7 +112,7 @@ export const createSale = async (req, res) => {
 
     if (!customer_id) throw new Error("Customer ID is required.");
     if (!items || items.length === 0) throw new Error("No items in cart.");
-    if (!payments || payments.length === 0)
+    if (payment_mode === "paid" && payments.length === 0)
       throw new Error("At least one payment method is required.");
 
     const customer = await Customer.schema(schema).findByPk(customer_id, {
@@ -91,8 +121,8 @@ export const createSale = async (req, res) => {
     if (!customer) throw new Error("Customer not found.");
 
     let totalMeters = 0;
-    let totalDiscount = 0;
-    let grandTotal = 0;
+    let totalDiscountFils = 0;
+    let grandTotalFils = 0;
     const invoiceItemsData = [];
 
     // Pre-lock all cart inventory items in a single deterministic ascending-ID query
@@ -122,17 +152,28 @@ export const createSale = async (req, res) => {
       const inventoryItem = lockedInventoryMap.get(Number(item.id));
       if (!inventoryItem) throw new Error(`Item with ID ${item.id} not found.`);
 
-      if (
-        req.user.role !== "store_owner" &&
-        Number(inventoryItem.branch_id) !== Number(req.user.branch_id)
-      ) {
-        throw new Error(`Item belongs to another branch.`);
-      }
-      if (
-        req.user.role === "store_owner" &&
-        Number(inventoryItem.branch_id) !== Number(invoiceBranchId)
-      ) {
-        throw new Error(`Item belongs to a different branch than the selected invoice branch.`);
+      if (req.user.role !== "store_owner") {
+        const canSell = await canBranchAccessItem(
+          schema,
+          inventoryItem,
+          req.user.branch_id,
+          t,
+        );
+        if (!canSell) {
+          throw new Error(`Item belongs to another branch.`);
+        }
+      } else if (invoiceBranchId) {
+        const canSell = await canBranchAccessItem(
+          schema,
+          inventoryItem,
+          invoiceBranchId,
+          t,
+        );
+        if (!canSell) {
+          throw new Error(
+            `Item belongs to a different branch than the selected invoice branch.`,
+          );
+        }
       }
       if (inventoryItem.status !== "In Stock" || inventoryItem.quantity <= 0) {
         throw new Error(`Item is out of stock.`);
@@ -174,16 +215,18 @@ export const createSale = async (req, res) => {
         );
       }
 
-      const lineDiscount = parseFloat(item.discount || 0);
-      if (isNaN(lineDiscount) || lineDiscount < 0) {
+      const rawDiscount = parseFloat(item.discount || 0);
+      if (isNaN(rawDiscount) || rawDiscount < 0) {
         throw new Error(
           "Invalid discount for item " + (item.id || inventoryItem.id),
         );
       }
+      const lineDiscountFils = toFils(rawDiscount);
+      const lineDiscount = fromFils(lineDiscountFils);
 
-      const grossLine =
-        Math.round(meters * pricePerMeter * quantity * 1000) / 1000;
-      if (lineDiscount > grossLine) {
+      const grossLineFils = computeLineGrossFils(meters, pricePerMeter, quantity);
+      const grossLine = fromFils(grossLineFils);
+      if (lineDiscountFils > grossLineFils) {
         throw new Error(
           "Discount exceeds line total for item " +
             (item.id || inventoryItem.id),
@@ -205,15 +248,16 @@ export const createSale = async (req, res) => {
         );
       }
 
-      const itemTotal = Math.round((grossLine - lineDiscount) * 1000) / 1000;
-      if (!itemTotal || itemTotal <= 0) {
+      const itemTotalFils = grossLineFils - lineDiscountFils;
+      const itemTotal = fromFils(itemTotalFils);
+      if (itemTotalFils <= 0) {
         throw new Error(
           "Total price is required for item " + (item.id || inventoryItem.id),
         );
       }
 
       const clientTotal = parseFloat(item.total_price);
-      if (!isNaN(clientTotal) && Math.abs(clientTotal - itemTotal) > 0.01) {
+      if (!isNaN(clientTotal) && Math.abs(toFils(clientTotal) - itemTotalFils) > 10) {
         logger.warn("Line total mismatch, using server total", {
           component: "sales",
           item_id: item.id,
@@ -222,53 +266,50 @@ export const createSale = async (req, res) => {
         });
       }
 
-      totalMeters += meters * quantity;
-      totalDiscount += lineDiscount;
-      grandTotal += itemTotal;
+      totalMeters = roundKwd(totalMeters + meters * quantity);
+      totalDiscountFils += lineDiscountFils;
+      grandTotalFils += itemTotalFils;
 
       invoiceItemsData.push({
         inventory_item_id: inventoryItem.id,
         quantity,
         barcode: inventoryItem.barcode || null,
         item_name: inventoryItem.item_name,
-        item_name_ar: inventoryItem.item_name_ar,
+        item_name_ar: buildAutoArabicItemName(inventoryItem),
         fabric_type: inventoryItem.fabric_type || null,
         color: inventoryItem.color || null,
         unit: inventoryItem.unit || "meter",
         meters,
-        cost_per_meter_snapshot: parseFloat(inventoryItem.cost_per_meter || 0),
+        cost_per_meter_snapshot: roundKwd(inventoryItem.cost_per_meter || 0),
         price_per_meter: pricePerMeter,
         discount: lineDiscount,
         total_price: itemTotal,
       });
 
-      inventoryItem.quantity = stock.quantity;
-      inventoryItem.length_m = stock.length_m;
-      inventoryItem.status = stock.status;
-      await inventoryItem.save({ transaction: t });
+      if (!isProforma) {
+        inventoryItem.quantity = stock.quantity;
+        inventoryItem.length_m = stock.length_m;
+        inventoryItem.status = stock.status;
+        await inventoryItem.save({ transaction: t });
+      }
     }
 
-    const totalPaid = payments.reduce((acc, p) => {
-      const amount = parseFloat(p.amount);
-      return acc + (isNaN(amount) ? 0 : amount);
-    }, 0);
+    const totalDiscount = fromFils(totalDiscountFils);
+    const grandTotal = fromFils(grandTotalFils);
+    const totalPaidFils = sumToFils(payments.map((p) => p.amount));
+    const totalPaid = fromFils(totalPaidFils);
+    const FILS_TOLERANCE = 1; // 0.001 KWD = 1 fils
+    const paymentDiffFils = Math.abs(totalPaidFils - grandTotalFils);
+    const paymentDifference = fromFils(paymentDiffFils);
 
     logger.info("Payment validation", {
       component: "sales",
+      payment_mode,
       totalPaid,
       grandTotal,
-      difference: Math.abs(totalPaid - grandTotal),
-      tolerance: 0.01,
+      difference: paymentDifference,
+      tolerance: 0.001,
     });
-
-    const tolerance = Math.max(0.01, grandTotal * 0.001);
-    const paymentDifference = Math.abs(totalPaid - grandTotal);
-
-    if (paymentDifference > tolerance) {
-      throw new Error(
-        `Payment mismatch. Total paid: ${totalPaid.toFixed(3)} KWD, Grand total: ${grandTotal.toFixed(3)} KWD, Difference: ${paymentDifference.toFixed(3)} KWD.`,
-      );
-    }
 
     if (isNaN(totalPaid) || isNaN(grandTotal)) {
       throw new Error(
@@ -276,6 +317,32 @@ export const createSale = async (req, res) => {
       );
     }
 
+    let invoiceStatus = "Paid";
+    if (isProforma) {
+      invoiceStatus = "Proforma";
+    } else if (payment_mode === "paid") {
+      if (paymentDiffFils > FILS_TOLERANCE) {
+        throw new Error(
+          `Payment mismatch. Total paid: ${totalPaid.toFixed(3)} KWD, Grand total: ${grandTotal.toFixed(3)} KWD, Difference: ${paymentDifference.toFixed(3)} KWD.`,
+        );
+      }
+      invoiceStatus = "Paid";
+    } else {
+      if (totalPaidFils > grandTotalFils + FILS_TOLERANCE) {
+        throw new Error(
+          `Paid amount (${totalPaid.toFixed(3)} KWD) cannot exceed invoice total (${grandTotal.toFixed(3)} KWD).`,
+        );
+      }
+      if (totalPaidFils <= 0) {
+        invoiceStatus = "Unpaid";
+      } else if (paymentDiffFils <= FILS_TOLERANCE) {
+        invoiceStatus = "Paid";
+      } else {
+        invoiceStatus = "Partially Paid";
+      }
+    }
+
+    const invoicePrefix = isProforma ? "PRF" : "INV";
     let invoiceNumber;
     if (invoiceBranchId) {
       let isUnique = false;
@@ -291,12 +358,12 @@ export const createSale = async (req, res) => {
         const seqRaw = results[0]?.[0]?.next_invoice_sequence;
         if (!seqRaw) {
           const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase();
-          invoiceNumber = `INV-${Date.now()}-${randomHex}`;
+          invoiceNumber = `${invoicePrefix}-${Date.now()}-${randomHex}`;
           break;
         }
 
         const seqNum = seqRaw - 1;
-        invoiceNumber = `INV-${invoiceBranchId}-${seqNum}`;
+        invoiceNumber = `${invoicePrefix}-${invoiceBranchId}-${seqNum}`;
 
         const existingInvoice = await Invoice.schema(schema).findOne({
           where: sequelize.where(
@@ -312,7 +379,7 @@ export const createSale = async (req, res) => {
       }
     } else {
       const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase();
-      invoiceNumber = `INV-${Date.now()}-${randomHex}`;
+      invoiceNumber = `${invoicePrefix}-${Date.now()}-${randomHex}`;
     }
     const newInvoice = await Invoice.schema(schema).create(
       {
@@ -321,9 +388,12 @@ export const createSale = async (req, res) => {
         total_meters: totalMeters,
         total_discount: totalDiscount,
         total_amount: grandTotal,
+        status: invoiceStatus,
         notes,
         branch_id: invoiceBranchId,
         created_by: req.user.id,
+        createdAt: invoiceCreatedAt,
+        recorded_at: isBackdated ? new Date() : null,
       },
       { transaction: t },
     );
@@ -335,13 +405,18 @@ export const createSale = async (req, res) => {
       })),
       { transaction: t },
     );
-    await InvoicePayment.schema(schema).bulkCreate(
-      payments.map((payment) => ({
-        invoice_id: newInvoice.id,
-        ...payment,
-      })),
-      { transaction: t },
-    );
+    if (payments.length > 0) {
+      await InvoicePayment.schema(schema).bulkCreate(
+        payments.map((payment) => ({
+          invoice_id: newInvoice.id,
+          method: payment.method,
+          amount: roundKwd(payment.amount),
+          reference_number: payment.reference_number || null,
+          createdAt: invoiceCreatedAt,
+        })),
+        { transaction: t },
+      );
+    }
 
     await t.commit();
     await invalidateDashboardCache(req.tenant.slug);
@@ -500,6 +575,24 @@ export const createSale = async (req, res) => {
       }
     }
 
+    if (!isProforma) {
+      void dispatchAutoInvoiceEmails({
+        schema,
+        invoice: fullInvoice || newInvoice,
+        items: invoiceItemsData,
+        customer,
+        branch: invoiceBranch,
+        tenant: req.tenant,
+        pdfBuffer: pdfResult?.buffer || null,
+      }).catch((emailErr) => {
+        logger.error("Error auto-emailing invoice", {
+          component: "sales",
+          invoiceId: newInvoice.id,
+          error: emailErr?.message,
+        });
+      });
+    }
+
     res.status(201).json({
       success: true,
       message: "Sale completed successfully.",
@@ -509,6 +602,7 @@ export const createSale = async (req, res) => {
         pdf_url: pdfResult?.cloudUrl || null,
         local_pdf: pdfResult?.localPath || null,
         branch_whatsapp_invoice_enabled: branchWhatsappInvoiceEnabled,
+        branch_email_invoice_enabled: !!invoiceBranch?.email_invoice_enabled,
       },
     });
   } catch (error) {
@@ -531,7 +625,7 @@ export const createSale = async (req, res) => {
       requestId: req.requestId,
     });
     const message = error.message || "Failed to create sale. Please try again.";
-    res.status(400).json({ message });
+    res.status(error.statusCode || 400).json({ message });
   }
 };
 

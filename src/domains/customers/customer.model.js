@@ -15,6 +15,10 @@ const Customer = sequelize.define('Customer', {
     type: DataTypes.STRING,
     allowNull: false
   },
+  email: {
+    type: DataTypes.STRING(255),
+    allowNull: true
+  },
   gender: {
     type: DataTypes.ENUM('M', 'F'),
     defaultValue: 'M'

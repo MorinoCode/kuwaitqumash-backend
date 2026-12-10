@@ -4,9 +4,20 @@ import router from "./sales.routes.js";
 
 const routes = [
   ["post", "/create"],
+  ["get", "/email-status"],
+  ["get", "/shift-summary"],
+  ["get", "/shift-summary/pdf"],
+  ["post", "/shift-summary/send-email"],
+  ["post", "/shift-summary/send-whatsapp"],
   ["get", "/invoices"],
+  ["put", "/invoices/:id"],
   ["get", "/invoices/:id/pdf"],
+  ["get", "/invoices/:id/b2b-export"],
+  ["post", "/invoices/:id/payments"],
+  ["post", "/invoices/:id/convert-proforma"],
+  ["post", "/invoices/:id/void"],
   ["post", "/invoices/:id/send-whatsapp"],
+  ["post", "/invoices/:id/send-email"],
   ["get", "/report/excel"],
   ["get", "/:id"],
 ];

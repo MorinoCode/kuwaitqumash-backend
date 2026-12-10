@@ -1,7 +1,12 @@
 import Branch from "./store/branch.model.js";
 import User from "./auth/user.model.js";
 import Customer from "./customers/customer.model.js";
+import CustomerTag from "./customers/customer-tag.model.js";
+import CustomerTagAssignment from "./customers/customer-tag-assignment.model.js";
 import InventoryItem from "./inventory/item.model.js";
+import InventoryItemBranch from "./inventory/item-branch.model.js";
+import StockTransfer from "./inventory/stock-transfer.model.js";
+import StockTransferItem from "./inventory/stock-transfer-item.model.js";
 import CustomInventoryOption from "./inventory/custom-option.model.js";
 import Invoice from "./sales/invoice.model.js";
 import InvoiceItem from "./sales/invoice-item.model.js";
@@ -24,6 +29,22 @@ export const applyAssociations = () => {
   // Branch <-> User
   User.belongsTo(Branch, { foreignKey: "branch_id", as: "branch" });
   Branch.hasMany(User, { foreignKey: "branch_id" });
+
+  // Customer <-> CustomerTag (many-to-many)
+  Customer.belongsToMany(CustomerTag, {
+    through: CustomerTagAssignment,
+    foreignKey: "customer_id",
+    otherKey: "tag_id",
+    as: "tags",
+    onDelete: "CASCADE",
+  });
+  CustomerTag.belongsToMany(Customer, {
+    through: CustomerTagAssignment,
+    foreignKey: "tag_id",
+    otherKey: "customer_id",
+    as: "customers",
+    onDelete: "CASCADE",
+  });
 
   // Customer <-> Invoice
   Invoice.belongsTo(Customer, { foreignKey: "customer_id", as: "customer" });
@@ -74,6 +95,20 @@ export const applyAssociations = () => {
   // Branch <-> InventoryItem
   InventoryItem.belongsTo(Branch, { foreignKey: "branch_id", as: "branch" });
   Branch.hasMany(InventoryItem, { foreignKey: "branch_id" });
+  InventoryItem.belongsToMany(Branch, {
+    through: InventoryItemBranch,
+    foreignKey: "inventory_item_id",
+    otherKey: "branch_id",
+    as: "shared_branches",
+    onDelete: "CASCADE",
+  });
+  Branch.belongsToMany(InventoryItem, {
+    through: InventoryItemBranch,
+    foreignKey: "branch_id",
+    otherKey: "inventory_item_id",
+    as: "shared_inventory_items",
+    onDelete: "CASCADE",
+  });
 
   // InventoryItem <-> InvoiceItem
   InvoiceItem.belongsTo(InventoryItem, {
@@ -84,6 +119,45 @@ export const applyAssociations = () => {
     foreignKey: "inventory_item_id",
     as: "InvoiceItems",
   });
+
+  // StockTransfer <-> Branch / User / StockTransferItem
+  StockTransfer.belongsTo(Branch, {
+    foreignKey: "from_branch_id",
+    as: "from_branch",
+  });
+  StockTransfer.belongsTo(Branch, {
+    foreignKey: "to_branch_id",
+    as: "to_branch",
+  });
+  StockTransfer.belongsTo(User, {
+    foreignKey: "created_by",
+    as: "creator",
+  });
+  StockTransfer.belongsTo(User, {
+    foreignKey: "received_by",
+    as: "receiver",
+  });
+  StockTransfer.belongsTo(User, {
+    foreignKey: "cancelled_by",
+    as: "canceller",
+  });
+  StockTransfer.hasMany(StockTransferItem, {
+    foreignKey: "transfer_id",
+    as: "items",
+    onDelete: "CASCADE",
+  });
+  StockTransferItem.belongsTo(StockTransfer, {
+    foreignKey: "transfer_id",
+    as: "transfer",
+  });
+  StockTransferItem.belongsTo(InventoryItem, {
+    foreignKey: "source_item_id",
+    as: "source_item",
+  });
+  StockTransferItem.belongsTo(InventoryItem, {
+    foreignKey: "destination_item_id",
+    as: "destination_item",
+  });
 };
 
 // Automatically apply when module is loaded
@@ -93,7 +167,10 @@ export {
   Branch,
   User,
   Customer,
+  CustomerTag,
+  CustomerTagAssignment,
   InventoryItem,
+  InventoryItemBranch,
   CustomInventoryOption,
   Invoice,
   InvoiceItem,

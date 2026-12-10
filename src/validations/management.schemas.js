@@ -15,6 +15,22 @@ export const createBranchBody = z.object({
   phone: z.string().max(30).trim().optional().default(''),
 }).strict();
 
+const optionalEmail = z
+  .union([z.string().trim().max(255), z.null()])
+  .optional()
+  .transform((v) => {
+    if (v === undefined) return undefined;
+    if (v === null || v === '') return null;
+    return v.toLowerCase();
+  })
+  .refine(
+    (v) =>
+      v === undefined ||
+      v === null ||
+      /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/.test(v),
+    { message: 'Please enter a valid email address.' },
+  );
+
 export const updateBranchBody = z.object({
   name: z.string().min(1).max(100).trim().optional(),
   location: z.string().max(255).trim().optional(),
@@ -26,6 +42,13 @@ export const updateBranchBody = z.object({
     .optional()
     .transform((v) => (v === undefined ? undefined : (v === true || v === 'true'))),
   whatsapp_invoice_to_store_phone: z.string().max(30).trim().optional().nullable(),
+  email_invoice_enabled: z.union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : (v === true || v === 'true'))),
+  email_invoice_to_store_enabled: z.union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : (v === true || v === 'true'))),
+  email_invoice_to_store_address: optionalEmail,
 }).strict();
 
 export const createStaffBody = z.object({

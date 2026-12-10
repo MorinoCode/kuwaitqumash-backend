@@ -8,6 +8,7 @@ const routes = [
   ["get", "/status"],
   ["get", "/connect"],
   ["post", "/disconnect"],
+  ["get", "/bulk/preview"],
   ["post", "/bulk"],
 ];
 

@@ -49,3 +49,42 @@ test("fetchSegmentCustomers uses NOT EXISTS for inactive_6m and EXISTS for last_
   assert.match(calls[1].sql, /\bEXISTS\b/i);
   assert.doesNotMatch(calls[0].sql, /NOT IN/i);
 });
+
+test("fetchSegmentCustomers supports by_tags segment with parameterized tagIds", async (t) => {
+  const calls = captureSql(t);
+  const rows = await fetchSegmentCustomers({
+    schema: "tenant_test",
+    segment: "by_tags",
+    tag_ids: [3, 7, 3],
+    branch_id: 1,
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /customer_tag_assignments/i);
+  assert.deepEqual(calls[0].opts.replacements.tagIds, [3, 7]);
+  assert.equal(calls[0].opts.replacements.branchId, 1);
+});
+
+test("fetchSegmentCustomers returns empty array for by_tags when tag_ids is empty", async (t) => {
+  const calls = captureSql(t);
+  const rows = await fetchSegmentCustomers({
+    schema: "tenant_test",
+    segment: "by_tags",
+    tag_ids: [],
+  });
+  assert.deepEqual(rows, []);
+  assert.equal(calls.length, 0);
+});
+
+test("fetchSegmentCustomers allows combining tag_ids with vip_only segment", async (t) => {
+  const calls = captureSql(t);
+  await fetchSegmentCustomers({
+    schema: "tenant_test",
+    segment: "vip_only",
+    tag_ids: [4],
+  });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /c\.type = 'VIP'/);
+  assert.match(calls[0].sql, /customer_tag_assignments/i);
+  assert.deepEqual(calls[0].opts.replacements.tagIds, [4]);
+});

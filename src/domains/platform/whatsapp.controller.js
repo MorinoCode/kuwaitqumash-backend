@@ -15,6 +15,8 @@ import {
 } from "../../utils/whatsapp-status.js";
 import { normalizePhone } from "../../utils/phone.utils.js";
 import logger from "../../utils/logger.js";
+import { parseTagIdList } from "../customers/customer-tags.controller.js";
+import { whatsappBulkSegmentSchema } from "../../validations/platform.schemas.js";
 
 const useWorkerBridge = () =>
   isRedisEnabled() && process.env.WA_SEPARATE_WORKER !== "false";
@@ -311,7 +313,12 @@ export const getSettings = async (req, res) => {
   }
 };
 
-export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
+export const fetchSegmentCustomers = async ({
+  schema,
+  segment,
+  branch_id,
+  tag_ids = [],
+}) => {
   if (!/^[a-zA-Z0-9_]+$/.test(schema)) {
     return [];
   }
@@ -328,9 +335,38 @@ export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
     Number.isInteger(parsedBranchId) && parsedBranchId > 0
       ? "AND c.branch_id = :branchId"
       : "";
+
+  const validTagIds = parseTagIdList(tag_ids).slice(0, 20);
+  const tagClause =
+    validTagIds.length > 0
+      ? `AND EXISTS (
+           SELECT 1
+           FROM "${schema}".customer_tag_assignments cta
+           WHERE cta.customer_id = c.id
+             AND cta.tag_id IN (:tagIds)
+         )`
+      : "";
+
   const baseReplacements = {
     ...(branchClause ? { branchId: parsedBranchId } : {}),
+    ...(tagClause ? { tagIds: validTagIds } : {}),
   };
+
+  if (segment === "by_tags") {
+    if (validTagIds.length === 0) {
+      return [];
+    }
+    return sequelize.query(
+      `
+      SELECT c.id, c.phone
+      FROM "${schema}".customers c
+      WHERE c.phone IS NOT NULL AND c.phone <> ''
+        ${branchClause}
+        ${tagClause}
+      `,
+      { replacements: baseReplacements, type: QueryTypes.SELECT },
+    );
+  }
 
   if (segment === "all") {
     return sequelize.query(
@@ -339,6 +375,7 @@ export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
       FROM "${schema}".customers c
       WHERE c.phone IS NOT NULL AND c.phone <> ''
         ${branchClause}
+        ${tagClause}
       `,
       { replacements: baseReplacements, type: QueryTypes.SELECT },
     );
@@ -359,6 +396,7 @@ export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
       ) hv ON hv.customer_id = c.id
       WHERE c.phone IS NOT NULL AND c.phone <> ''
         ${branchClause}
+        ${tagClause}
       `,
       {
         replacements: { ...baseReplacements, sixMonthsAgo },
@@ -374,6 +412,7 @@ export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
       FROM "${schema}".customers c
       WHERE c.phone IS NOT NULL AND c.phone <> ''
         ${branchClause}
+        ${tagClause}
         AND NOT EXISTS (
           SELECT 1
           FROM "${schema}".invoices inv
@@ -396,6 +435,7 @@ export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
       FROM "${schema}".customers c
       WHERE c.phone IS NOT NULL AND c.phone <> ''
         ${branchClause}
+        ${tagClause}
         AND EXISTS (
           SELECT 1
           FROM "${schema}".invoices inv
@@ -418,6 +458,7 @@ export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
       WHERE c.phone IS NOT NULL AND c.phone <> ''
         AND c.type = 'VIP'
         ${branchClause}
+        ${tagClause}
       `,
       { replacements: baseReplacements, type: QueryTypes.SELECT },
     );
@@ -426,10 +467,60 @@ export const fetchSegmentCustomers = async ({ schema, segment, branch_id }) => {
   return [];
 };
 
+export const previewBulk = async (req, res) => {
+  try {
+    const schema = req.tenant.db_schema;
+    const segment = String(req.query.segment || "all");
+    if (!whatsappBulkSegmentSchema.safeParse(segment).success) {
+      return res.status(400).json({ message: "Invalid segment." });
+    }
+
+    const branch_id = req.query.branch_id || undefined;
+    const tag_ids = parseTagIdList(req.query.tag_ids || req.query.tag_id).slice(
+      0,
+      20,
+    );
+
+    if (segment === "by_tags" && tag_ids.length === 0) {
+      return res.json({
+        success: true,
+        data: { total_matched: 0, reachable_count: 0 },
+      });
+    }
+
+    const customers = await fetchSegmentCustomers({
+      schema,
+      segment,
+      branch_id,
+      tag_ids,
+    });
+    const uniquePhones = [
+      ...new Set(customers.map((c) => normalizePhone(c.phone || ""))),
+    ].filter(Boolean);
+
+    return res.json({
+      success: true,
+      data: {
+        total_matched: customers.length,
+        reachable_count: uniquePhones.length,
+      },
+    });
+  } catch (error) {
+    logger.error("WhatsApp previewBulk error", {
+      component: "whatsapp.controller",
+      error: error?.message,
+      stack: error?.stack,
+    });
+    return res
+      .status(500)
+      .json({ message: "Failed to preview bulk recipients." });
+  }
+};
+
 export const sendBulk = async (req, res) => {
   try {
     const schema = req.tenant.db_schema;
-    const { segment, branch_id, message } = req.body;
+    const { segment, branch_id, tag_ids, message } = req.body;
     const tenantSlug = req.tenant.slug;
 
     let branchIdForCheck = branch_id ? Number.parseInt(branch_id, 10) : null;
@@ -469,7 +560,12 @@ export const sendBulk = async (req, res) => {
       });
     }
 
-    const customers = await fetchSegmentCustomers({ schema, segment, branch_id });
+    const customers = await fetchSegmentCustomers({
+      schema,
+      segment,
+      branch_id,
+      tag_ids,
+    });
     if (customers.length === 0) {
       return res.json({
         success: true,

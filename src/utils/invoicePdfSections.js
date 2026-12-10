@@ -155,7 +155,9 @@ export const drawInvoiceHeaderSection = ({
 
   doc.setFontSize(7);
   setArFont(true);
-  doc.text(label("cashSaleInvoice", true), pageW / 2, y + 9.2, {
+  const invoiceTitleKey =
+    invoice?.status === "Proforma" ? "proformaInvoice" : "cashSaleInvoice";
+  doc.text(label(invoiceTitleKey, true), pageW / 2, y + 9.2, {
     align: "center",
   });
 

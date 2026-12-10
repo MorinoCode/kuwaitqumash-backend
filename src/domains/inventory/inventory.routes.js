@@ -4,7 +4,12 @@ import { resolveTenant } from '../../middlewares/tenant.middleware.js';
 import { protect } from '../../middlewares/auth.middleware.js';
 import { restrictTo } from '../../middlewares/role.middleware.js';
 import { validate } from '../../middlewares/validate.middleware.js';
-import { addItemBody, updateItemBody } from '../../validations/inventory.schemas.js';
+import {
+  addItemBody,
+  updateItemBody,
+  createTransferBody,
+  importInventoryBody,
+} from '../../validations/inventory.schemas.js';
 
 const router = express.Router();
 
@@ -19,6 +24,43 @@ router.post('/custom-options',
   inventoryController.saveCustomOption
 );
 
+router.get('/branches-directory',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.getBranchesDirectory
+);
+
+router.get('/transfers',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.getTransfers
+);
+
+router.post('/transfers',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  validate(createTransferBody),
+  inventoryController.createTransfer
+);
+
+router.post('/transfers/:id/receive',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.receiveTransfer
+);
+
+router.post('/transfers/:id/cancel',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.cancelTransfer
+);
+
+router.get('/export',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  inventoryController.exportInventory
+);
+
+router.post('/import',
+  restrictTo('store_owner', 'branch_manager', 'sales_man'),
+  validate(importInventoryBody),
+  inventoryController.importInventory
+);
+
 router.post('/',
   restrictTo('store_owner', 'branch_manager', 'sales_man'),
   (req, res, next) => {
@@ -28,6 +70,7 @@ router.post('/',
 
     if (body.fabric_type === '') body.fabric_type = null;
     if (body.barcode === '') body.barcode = null;
+    if (body.sku === '') body.sku = null;
     if (body.description === '') body.description = null;
     if (body.description_ar === '') body.description_ar = null;
     if (body.item_name === '') body.item_name = null;
@@ -60,6 +103,7 @@ router.put('/:id',
 
     if (body.fabric_type === '') body.fabric_type = null;
     if (body.barcode === '') body.barcode = null;
+    if (body.sku === '') body.sku = null;
     if (body.description === '') body.description = null;
     if (body.description_ar === '') body.description_ar = null;
     if (body.item_name === '') body.item_name = null;

@@ -28,6 +28,16 @@ const getIndexDefinitions = () => [
     table: "inventory_items",
     columns: ["status", "branch_id"],
   },
+  {
+    name: "idx_inventory_sku",
+    table: "inventory_items",
+    columns: ["sku"],
+  },
+  {
+    name: "idx_inventory_item_branches_branch_item",
+    table: "inventory_item_branches",
+    columns: ["branch_id", "inventory_item_id"],
+  },
 
   { name: "idx_customers_branch", table: "customers", columns: ["branch_id"] },
   {
@@ -37,6 +47,17 @@ const getIndexDefinitions = () => [
   },
   { name: "idx_customers_phone", table: "customers", columns: ["phone"] },
   { name: "idx_customers_type", table: "customers", columns: ["type"] },
+  {
+    name: "idx_customer_tags_normalized_name",
+    table: "customer_tags",
+    columns: ["normalized_name"],
+    unique: true,
+  },
+  {
+    name: "idx_customer_tag_assignments_tag_customer",
+    table: "customer_tag_assignments",
+    columns: ["tag_id", "customer_id"],
+  },
 
   { name: "idx_invoices_branch", table: "invoices", columns: ["branch_id"] },
   {
@@ -107,6 +128,107 @@ const getIndexDefinitions = () => [
     name: "idx_custom_option_type_category",
     table: "custom_inventory_options",
     columns: ["type", "fabric_type", "category"],
+  },
+  {
+    name: "idx_stock_transfers_status_created",
+    table: "stock_transfers",
+    columns: ["status", "created_at"],
+  },
+  {
+    name: "idx_stock_transfers_from_branch",
+    table: "stock_transfers",
+    columns: ["from_branch_id", "status"],
+  },
+  {
+    name: "idx_stock_transfers_to_branch",
+    table: "stock_transfers",
+    columns: ["to_branch_id", "status"],
+  },
+  {
+    name: "idx_stock_transfer_items_transfer",
+    table: "stock_transfer_items",
+    columns: ["transfer_id"],
+  },
+  // Fiscal-year accounting & IFRS/Qayd reconciliation indexes
+  {
+    name: "idx_invoices_branch_status_created",
+    table: "invoices",
+    columns: ["branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_invoice_payments_invoice",
+    table: "invoice_payments",
+    columns: ["invoice_id"],
+  },
+  {
+    name: "idx_invoice_payments_created_at",
+    table: "invoice_payments",
+    columns: ["created_at"],
+  },
+  {
+    name: "idx_invoice_payments_method_created",
+    table: "invoice_payments",
+    columns: ["method", "created_at"],
+  },
+  {
+    name: "idx_refunds_status_created",
+    table: "refunds",
+    columns: ["status", "created_at"],
+  },
+  {
+    name: "idx_refunds_branch_status_created",
+    table: "refunds",
+    columns: ["branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_refund_items_refund",
+    table: "refund_items",
+    columns: ["refund_id"],
+  },
+  {
+    name: "idx_refund_items_invoice_item",
+    table: "refund_items",
+    columns: ["invoice_item_id"],
+  },
+  {
+    name: "idx_refund_items_inventory_item",
+    table: "refund_items",
+    columns: ["inventory_item_id"],
+  },
+  {
+    name: "idx_refund_payments_refund",
+    table: "refund_payments",
+    columns: ["refund_id"],
+  },
+  {
+    name: "idx_refund_payments_created_at",
+    table: "refund_payments",
+    columns: ["created_at"],
+  },
+  {
+    name: "idx_refund_payments_method_created",
+    table: "refund_payments",
+    columns: ["method", "created_at"],
+  },
+  {
+    name: "idx_stock_transfers_from_status_created",
+    table: "stock_transfers",
+    columns: ["from_branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_stock_transfers_to_status_created",
+    table: "stock_transfers",
+    columns: ["to_branch_id", "status", "created_at"],
+  },
+  {
+    name: "idx_stock_transfer_items_source",
+    table: "stock_transfer_items",
+    columns: ["source_item_id"],
+  },
+  {
+    name: "idx_stock_transfer_items_dest",
+    table: "stock_transfer_items",
+    columns: ["destination_item_id"],
   },
 ];
 

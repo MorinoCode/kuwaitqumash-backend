@@ -1,12 +1,23 @@
 import InventoryItem from "./item.model.js";
 import InvoiceItem from "../sales/invoice-item.model.js";
 import Branch from "../store/branch.model.js";
-import { Op } from "sequelize";;
-import { generateUniqueBarcode } from "../../utils/barcode.js";;
+import { Op } from "sequelize";
+import sequelize from "../../config/database.js";
+import {
+  generateUniqueBarcode,
+  generateUniqueSku,
+  normalizeSku,
+  detectBarcodeFormat,
+} from "../../utils/barcode.js";
 import { normalizeToLatinDigits } from "../../utils/normalizeNumbers.js";;
 import logger from "../../utils/logger.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";;
-import { shouldRearmAlert } from "../../utils/lowStock.js";;
+import { shouldRearmAlert } from "../../utils/lowStock.js";
+import {
+  syncItemSharedBranches,
+  attachSharedBranchesToItems,
+} from "./inventorySharing.helper.js";
+import { buildAutoArabicItemName } from "../../utils/arabicInvoiceLocalization.js";
 
 export const addItem = async (req, res) => {
   try {
@@ -39,7 +50,10 @@ export const addItem = async (req, res) => {
       description,
       description_ar,
       barcode,
+      sku,
       branch_id,
+      is_shared_all_branches,
+      shared_branch_ids,
       min_stock_level,
     } = req.body;
 
@@ -127,9 +141,16 @@ export const addItem = async (req, res) => {
     }
 
     const sanitizedItemName = finalItemName.trim().substring(0, 255);
-    const sanitizedItemNameAr = item_name_ar
-      ? item_name_ar.trim().substring(0, 255)
-      : null;
+    const sanitizedItemNameAr = (
+      item_name_ar && String(item_name_ar).trim()
+        ? String(item_name_ar).trim()
+        : buildAutoArabicItemName({
+            item_name: sanitizedItemName,
+            fabric_type,
+            pattern,
+            color,
+          })
+    ).substring(0, 255);
     const sanitizedDescription = description
       ? description.trim().substring(0, 5000)
       : null;
@@ -173,7 +194,7 @@ export const addItem = async (req, res) => {
       }
     }
 
-    // Barcode: check custom barcode uniqueness or generate unique barcode
+    // Barcode: check custom barcode uniqueness or generate GS1 In-Store EAN-13
     let finalBarcode =
       barcode && String(barcode).trim().length > 0
         ? String(barcode).trim().substring(0, 100)
@@ -189,46 +210,94 @@ export const addItem = async (req, res) => {
           .json({ message: "Barcode already exists. Please use a unique barcode." });
       }
     } else {
-      finalBarcode = await generateUniqueBarcode(
+      finalBarcode = await generateUniqueBarcode(InventoryItem.schema(schema));
+    }
+
+    // SKU: normalize custom SKU (unique per branch) or generate standard E-Commerce SKU
+    let finalSku = sku ? normalizeSku(String(sku)) : null;
+    if (finalSku) {
+      const existingSku = await InventoryItem.schema(schema).findOne({
+        where: { sku: finalSku, branch_id: assignedBranchId },
+      });
+      if (existingSku) {
+        return res
+          .status(400)
+          .json({ message: "SKU already exists in this branch. Please use a unique SKU." });
+      }
+    } else {
+      finalSku = await generateUniqueSku(
         InventoryItem.schema(schema),
         fabric_type,
         pattern,
-        null
+        color,
+        assignedBranchId,
       );
     }
 
-    const newItem = await InventoryItem.schema(schema).create({
-      fabric_type,
-      color: color ? String(color).trim().substring(0, 100) : null,
-      item_name: sanitizedItemName,
-      item_name_ar: sanitizedItemNameAr,
-      composition: parsedComposition,
-      pattern: pattern ? pattern.trim().substring(0, 100) : null,
-      country_of_origin: country_of_origin
-        ? country_of_origin.trim().substring(0, 100)
-        : null,
-      width_cm: parsedWidth,
-      unit: parsedUnit,
-      roll_length_m: parsedRollLength,
-      description: sanitizedDescription,
-      description_ar: sanitizedDescriptionAr,
-      length_m: parsedLength,
-      quantity:
-        parseInt(normalizeToLatinDigits(String(quantity ?? "")), 10) || 1,
-      min_stock_level:
-        parseInt(normalizeToLatinDigits(String(min_stock_level ?? "")), 10) ||
-        2,
-      cost_per_meter: parsedBuyPrice,
-      price_per_meter: parsedSellPrice,
-      barcode: finalBarcode,
-      branch_id: assignedBranchId,
-      created_by: req.user.id,
-      status: "In Stock",
-    });
+    const { newItem, syncedSharedBranchIds } = await sequelize.transaction(
+      async (transaction) => {
+        const created = await InventoryItem.schema(schema).create(
+          {
+            fabric_type,
+            color: color ? String(color).trim().substring(0, 100) : null,
+            item_name: sanitizedItemName,
+            item_name_ar: sanitizedItemNameAr,
+            composition: parsedComposition,
+            pattern: pattern ? pattern.trim().substring(0, 100) : null,
+            country_of_origin: country_of_origin
+              ? country_of_origin.trim().substring(0, 100)
+              : null,
+            width_cm: parsedWidth,
+            unit: parsedUnit,
+            roll_length_m: parsedRollLength,
+            description: sanitizedDescription,
+            description_ar: sanitizedDescriptionAr,
+            length_m: parsedLength,
+            quantity:
+              parseInt(normalizeToLatinDigits(String(quantity ?? "")), 10) || 1,
+            min_stock_level:
+              parseInt(
+                normalizeToLatinDigits(String(min_stock_level ?? "")),
+                10,
+              ) || 2,
+            cost_per_meter: parsedBuyPrice,
+            price_per_meter: parsedSellPrice,
+            barcode: finalBarcode,
+            sku: finalSku,
+            branch_id: assignedBranchId,
+            is_shared_all_branches: Boolean(is_shared_all_branches),
+            created_by: req.user.id,
+            status: "In Stock",
+          },
+          { transaction },
+        );
+
+        let synced = [];
+        if (
+          !is_shared_all_branches &&
+          Array.isArray(shared_branch_ids) &&
+          shared_branch_ids.length > 0
+        ) {
+          synced = await syncItemSharedBranches(
+            schema,
+            created.id,
+            shared_branch_ids,
+            assignedBranchId,
+            transaction,
+          );
+        }
+
+        return { newItem: created, syncedSharedBranchIds: synced };
+      },
+    );
 
     const responseData = {
       id: newItem.id,
       barcode: newItem.barcode,
+      barcode_format: detectBarcodeFormat(newItem.barcode),
+      sku: newItem.sku || finalSku,
+      is_shared_all_branches: Boolean(newItem.is_shared_all_branches),
+      shared_branch_ids: syncedSharedBranchIds,
       item_name: newItem.item_name,
       item_name_ar: newItem.item_name_ar,
       pattern: newItem.pattern,
@@ -275,6 +344,9 @@ export const addItem = async (req, res) => {
       data: responseData,
     });
   } catch (error) {
+    if (error?.statusCode === 400) {
+      return res.status(400).json({ message: error.message });
+    }
     logger.error("Add Item Error", {
       component: "inventory",
       error: error?.message,
@@ -319,9 +391,12 @@ export const updateItem = async (req, res) => {
       cost_per_meter,
       price_per_meter,
       barcode,
+      sku,
       min_stock_level,
       status,
       branch_id,
+      is_shared_all_branches,
+      shared_branch_ids,
     } = req.body;
 
     const updateData = {
@@ -409,6 +484,29 @@ export const updateItem = async (req, res) => {
       updateData.barcode = trimmedBarcode;
     }
 
+    if (sku !== undefined) {
+      const normalizedSku = sku ? normalizeSku(String(sku)) : null;
+      const targetBranchForSku =
+        branch_id !== undefined && branch_id !== null
+          ? parseInt(branch_id, 10) || item.branch_id
+          : item.branch_id;
+      if (normalizedSku && normalizedSku !== item.sku) {
+        const existingSku = await InventoryItem.schema(schema).findOne({
+          where: {
+            sku: normalizedSku,
+            branch_id: targetBranchForSku,
+            id: { [Op.ne]: item.id },
+          },
+        });
+        if (existingSku) {
+          return res.status(400).json({
+            message: "SKU already exists in this branch. Please use a unique SKU.",
+          });
+        }
+      }
+      updateData.sku = normalizedSku;
+    }
+
     if (branch_id !== undefined && branch_id !== null) {
       if (req.user.role !== "store_owner") {
         if (Number(branch_id) !== Number(req.user.branch_id)) {
@@ -467,17 +565,37 @@ export const updateItem = async (req, res) => {
       updateData.alert_dismissed_at = null;
     }
 
+    if (is_shared_all_branches !== undefined) {
+      updateData.is_shared_all_branches = Boolean(is_shared_all_branches);
+    }
+
     await item.update(updateData);
 
+    const effectiveOwnerBranchId = updateData.branch_id ?? item.branch_id;
+    if (updateData.is_shared_all_branches === true) {
+      await syncItemSharedBranches(schema, item.id, [], effectiveOwnerBranchId);
+    } else if (shared_branch_ids !== undefined) {
+      await syncItemSharedBranches(
+        schema,
+        item.id,
+        shared_branch_ids,
+        effectiveOwnerBranchId,
+      );
+    }
+
     await item.reload();
+    const [enrichedItem] = await attachSharedBranchesToItems(schema, [item]);
     await invalidateDashboardCache(req.tenant.slug);
 
     res.json({
       success: true,
       message: "Item updated successfully",
-      data: item,
+      data: enrichedItem,
     });
   } catch (error) {
+    if (error?.statusCode === 400) {
+      return res.status(400).json({ message: error.message });
+    }
     logger.error("Update Item Error", {
       component: "inventory",
       error: error?.message,

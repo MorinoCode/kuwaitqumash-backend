@@ -216,6 +216,8 @@ export const L = {
   invoice: { en: "INVOICE", ar: "فاتورة" },
   fabricInvoice: { en: "FABRIC INVOICE", ar: "فاتورة أقمشة" },
   cashSaleInvoice: { en: "Fabric Sale Invoice", ar: "فاتورة بيع أقمشة" },
+  proformaInvoice: { en: "Proforma Invoice", ar: "فاتورة مبدئية (عرض سعر)" },
+  unpaidCredit: { en: "Unpaid (Credit)", ar: "غير مدفوعة (آجل)" },
   customerCopy: { en: "Customer Copy", ar: "نسخة العميل" },
   customerDetails: { en: "Customer Details", ar: "بيانات العميل" },
   invoiceDetails: { en: "Invoice Details", ar: "تفاصيل الفاتورة" },

@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import router from "./customer.routes.js";
 
 const routes = [
+  ["get", "/tags"],
+  ["post", "/tags"],
+  ["put", "/tags/:tagId"],
+  ["delete", "/tags/:tagId"],
+  ["post", "/import/check-duplicates"],
+  ["post", "/import"],
   ["get", "/"],
   ["get", "/:id"],
   ["get", "/:id/history"],

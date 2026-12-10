@@ -14,7 +14,14 @@ import logger from "../../utils/logger.js";
 import { shouldRearmAlert } from "../../utils/lowStock.js";
 import { applyRefundToStock } from "../../utils/stock.js";
 import { invalidateDashboardCache } from "../../utils/dashboard-cache.js";
-import { startOfKuwaitDay, endOfKuwaitDay } from "../../utils/kuwaitTime.js";
+import {
+  startOfKuwaitDay,
+  endOfKuwaitDay,
+  KUWAIT_TIMEZONE,
+} from "../../utils/kuwaitTime.js";
+import { toFils, fromFils, roundKwd, sumToFils } from "../../utils/filsMath.js";
+
+const FILS_TOLERANCE = 1; // 1 fils = 0.001 KWD
 
 export const getInvoiceForRefund = async (req, res) => {
   try {
@@ -72,6 +79,14 @@ export const getInvoiceForRefund = async (req, res) => {
         refundItems = await RefundItem.schema(schema).findAll({
           where: { invoice_item_id: { [Op.in]: itemIds } },
           attributes: ["invoice_item_id", "quantity_refunded", "meters", "amount_refunded"],
+          include: [
+            {
+              model: Refund.schema(schema),
+              attributes: [],
+              where: { status: "Completed" },
+              required: true,
+            },
+          ],
         });
       } catch (refundQueryErr) {
         logger.warn("RefundItem query failed (table may not exist)", {
@@ -82,37 +97,45 @@ export const getInvoiceForRefund = async (req, res) => {
       }
     }
 
-    const round3 = (v) => Math.round((Number(v) || 0) * 1000) / 1000;
     const refundedByItem = {};
     refundItems.forEach((ri) => {
       if (!refundedByItem[ri.invoice_item_id]) {
-        refundedByItem[ri.invoice_item_id] = { qty: 0, meters: 0, amount: 0 };
+        refundedByItem[ri.invoice_item_id] = { qty: 0, meters: 0, amountFils: 0 };
       }
-      const rQty = parseInt(ri.quantity_refunded, 10) || 1;
-      refundedByItem[ri.invoice_item_id].qty += rQty;
-      refundedByItem[ri.invoice_item_id].meters = round3(
-        refundedByItem[ri.invoice_item_id].meters + parseFloat(ri.meters || 0) * rQty,
+      const parsedQty = Number.parseInt(ri.quantity_refunded, 10);
+      const storedQty = Number.isInteger(parsedQty) && parsedQty >= 0 ? parsedQty : 1;
+      const meterMultiplier = storedQty > 0 ? storedQty : 1;
+      refundedByItem[ri.invoice_item_id].qty += storedQty;
+      refundedByItem[ri.invoice_item_id].meters = roundKwd(
+        refundedByItem[ri.invoice_item_id].meters +
+          parseFloat(ri.meters || 0) * meterMultiplier,
       );
-      refundedByItem[ri.invoice_item_id].amount = round3(
-        refundedByItem[ri.invoice_item_id].amount + parseFloat(ri.amount_refunded || 0),
+      refundedByItem[ri.invoice_item_id].amountFils += toFils(
+        ri.amount_refunded || 0,
       );
     });
 
     const itemsWithRefundable = items.map((item) => {
-      const refunded = refundedByItem[item.id] || { qty: 0, meters: 0, amount: 0 };
+      const refunded = refundedByItem[item.id] || { qty: 0, meters: 0, amountFils: 0 };
       const itemQty = parseInt(item.quantity, 10) || 1;
       const itemMeters = parseFloat(item.meters || 0);
-      const totalMeters = round3(itemMeters * itemQty);
-      const metersAvailable = Math.max(0, round3(totalMeters - refunded.meters));
+      const totalMeters = roundKwd(itemMeters * itemQty);
+      const metersAvailable = Math.max(0, roundKwd(totalMeters - refunded.meters));
       const qtyAvailable =
         totalMeters > 0
-          ? metersAvailable > 0.001
-            ? Math.max(1, Math.min(itemQty, Math.ceil(metersAvailable / Math.max(itemMeters, 0.001))))
+          ? toFils(metersAvailable) > FILS_TOLERANCE
+            ? Math.max(
+                1,
+                Math.min(
+                  itemQty,
+                  Math.ceil(metersAvailable / Math.max(itemMeters, 0.001)),
+                ),
+              )
             : 0
           : Math.max(0, itemQty - refunded.qty);
-      const amountRefundable = Math.max(
-        0,
-        round3(parseFloat(item.total_price || 0) - refunded.amount),
+      const amountRefunded = fromFils(refunded.amountFils);
+      const amountRefundable = fromFils(
+        Math.max(0, toFils(item.total_price || 0) - refunded.amountFils),
       );
 
       return {
@@ -129,12 +152,14 @@ export const getInvoiceForRefund = async (req, res) => {
         quantity_refunded: refunded.qty,
         quantity_available: qtyAvailable,
         total_price: parseFloat(item.total_price),
-        amount_refunded: refunded.amount,
+        amount_refunded: amountRefunded,
         amount_refundable: amountRefundable,
       };
     });
 
-    const totalRefundable = itemsWithRefundable.reduce((s, i) => Math.round((s + i.amount_refundable) * 1000) / 1000, 0);
+    const totalRefundable = fromFils(
+      sumToFils(itemsWithRefundable.map((i) => i.amount_refundable)),
+    );
 
     res.json({
       success: true,
@@ -199,26 +224,35 @@ export const createRefund = async (req, res) => {
       throw new Error("Access denied to this invoice");
     }
 
-    const round3 = (v) => Math.round((Number(v) || 0) * 1000) / 1000;
     const refundItemsByInvItem = {};
     const refundMetersByInvItem = {};
-    const refundAmountsByInvItem = {};
+    const refundAmountsFilsByInvItem = {};
     const existingRefunds = await RefundItem.schema(schema).findAll({
-      where: { invoice_item_id: items.map((i) => i.invoice_item_id) },
+      where: { invoice_item_id: { [Op.in]: items.map((i) => i.invoice_item_id) } },
       attributes: ["invoice_item_id", "quantity_refunded", "meters", "amount_refunded"],
-      transaction: t
+      include: [
+        {
+          model: Refund.schema(schema),
+          attributes: [],
+          where: { status: "Completed" },
+          required: true,
+        },
+      ],
+      transaction: t,
     });
     existingRefunds.forEach((r) => {
       const invItemId = r.invoice_item_id;
-      const rQty = parseInt(r.quantity_refunded, 10) || 1;
+      const parsedQty = Number.parseInt(r.quantity_refunded, 10);
+      const storedQty = Number.isInteger(parsedQty) && parsedQty >= 0 ? parsedQty : 1;
+      const meterMultiplier = storedQty > 0 ? storedQty : 1;
       refundItemsByInvItem[invItemId] =
-        (refundItemsByInvItem[invItemId] || 0) + rQty;
-      refundMetersByInvItem[invItemId] = round3(
-        (refundMetersByInvItem[invItemId] || 0) + parseFloat(r.meters || 0) * rQty,
+        (refundItemsByInvItem[invItemId] || 0) + storedQty;
+      refundMetersByInvItem[invItemId] = roundKwd(
+        (refundMetersByInvItem[invItemId] || 0) +
+          parseFloat(r.meters || 0) * meterMultiplier,
       );
-      refundAmountsByInvItem[invItemId] = round3(
-        (refundAmountsByInvItem[invItemId] || 0) + parseFloat(r.amount_refunded || 0),
-      );
+      refundAmountsFilsByInvItem[invItemId] =
+        (refundAmountsFilsByInvItem[invItemId] || 0) + toFils(r.amount_refunded || 0);
     });
 
     const allPreviousInvoiceRefunds = await Refund.schema(schema).findAll({
@@ -226,22 +260,22 @@ export const createRefund = async (req, res) => {
       attributes: ["total_amount"],
       transaction: t,
     });
-    const alreadyRefundedInvoiceTotal = allPreviousInvoiceRefunds.reduce(
-      (sum, r) => sum + parseFloat(r.total_amount || 0),
-      0,
+    const alreadyRefundedInvoiceTotalFils = sumToFils(
+      allPreviousInvoiceRefunds.map((r) => r.total_amount),
     );
-    const invoiceTotal = parseFloat(invoice.total_amount || 0);
-    const maxInvoiceRefundable = Math.max(
+    const invoiceTotalFils = toFils(invoice.total_amount || 0);
+    const maxInvoiceRefundableFils = Math.max(
       0,
-      Math.round((invoiceTotal - alreadyRefundedInvoiceTotal) * 1000) / 1000,
+      invoiceTotalFils - alreadyRefundedInvoiceTotalFils,
     );
+    const maxInvoiceRefundable = fromFils(maxInvoiceRefundableFils);
 
     const invoiceItemsMap = {};
     invoice.items.forEach((i) => {
       invoiceItemsMap[i.id] = i;
     });
 
-    let totalRefundAmount = 0;
+    let totalRefundAmountFils = 0;
     const validatedItems = [];
     const seenInvoiceItemIds = new Set();
 
@@ -256,9 +290,10 @@ export const createRefund = async (req, res) => {
       }
       const invItemQty = parseInt(invItem.quantity, 10) || 1;
       const invItemMeters = parseFloat(invItem.meters || 0);
-      const totalSoldMeters = round3(invItemMeters * invItemQty);
+      const totalSoldMeters = roundKwd(invItemMeters * invItemQty);
       const alreadyRefundedMeters = refundMetersByInvItem[it.invoice_item_id] || 0;
-      const maxMetersAvailable = Math.max(0, round3(totalSoldMeters - alreadyRefundedMeters));
+      const maxMetersAvailable = Math.max(0, roundKwd(totalSoldMeters - alreadyRefundedMeters));
+      const alreadyRefundedQty = refundItemsByInvItem[it.invoice_item_id] || 0;
 
       const isMeteredRefund =
         it.meters_refunded !== undefined &&
@@ -269,23 +304,27 @@ export const createRefund = async (req, res) => {
       let effectiveQty;
 
       if (isMeteredRefund) {
-        const requestedMeters = round3(parseFloat(it.meters_refunded));
+        const requestedMeters = roundKwd(parseFloat(it.meters_refunded));
         if (isNaN(requestedMeters) || requestedMeters <= 0) continue;
-        if (requestedMeters > maxMetersAvailable + 0.001) {
+        if (toFils(requestedMeters) > toFils(maxMetersAvailable) + FILS_TOLERANCE) {
           throw new Error(
             `Cannot refund ${requestedMeters.toFixed(3)} m of item "${invItem.item_name}". Maximum available: ${maxMetersAvailable.toFixed(3)} m`,
           );
         }
-        effectiveMeters = requestedMeters;
-        effectiveQty = 1;
+        effectiveMeters = Math.min(requestedMeters, maxMetersAvailable);
+        // Cap stored quantity_refunded so multiple partial metered refunds never exceed sold quantity
+        const remainingQtySlots = Math.max(0, invItemQty - alreadyRefundedQty);
+        effectiveQty = Math.min(1, remainingQtySlots);
       } else {
-        const alreadyRefunded = refundItemsByInvItem[it.invoice_item_id] || 0;
-        const maxQty = Math.max(0, invItemQty - alreadyRefunded);
+        const maxQty = Math.max(0, invItemQty - alreadyRefundedQty);
         if (it.quantity_refunded > maxQty) {
           throw new Error(`Cannot refund ${it.quantity_refunded} of item "${invItem.item_name}". Maximum available: ${maxQty}`);
         }
         if (it.quantity_refunded < 1) continue;
-        if (totalSoldMeters > 0 && round3(invItemMeters * it.quantity_refunded) > maxMetersAvailable + 0.001) {
+        if (
+          totalSoldMeters > 0 &&
+          toFils(invItemMeters * it.quantity_refunded) > toFils(maxMetersAvailable) + FILS_TOLERANCE
+        ) {
           throw new Error(
             `Cannot refund ${(invItemMeters * it.quantity_refunded).toFixed(3)} m of item "${invItem.item_name}". Maximum available: ${maxMetersAvailable.toFixed(3)} m`,
           );
@@ -294,46 +333,65 @@ export const createRefund = async (req, res) => {
         effectiveQty = it.quantity_refunded;
       }
 
-      const amount = parseFloat(it.amount_refunded);
-      if (isNaN(amount) || amount < 0) {
+      const rawAmount = parseFloat(it.amount_refunded);
+      if (isNaN(rawAmount) || rawAmount < 0) {
         throw new Error("Invalid amount for refund item");
       }
+      const amountFils = toFils(rawAmount);
+      const amount = fromFils(amountFils);
 
-      const itemTotalPrice = parseFloat(invItem.total_price || 0);
-      const alreadyRefundedAmount = refundAmountsByInvItem[it.invoice_item_id] || 0;
-      const maxItemRefundable = Math.max(
+      const itemTotalPriceFils = toFils(invItem.total_price || 0);
+      const alreadyRefundedAmountFils = refundAmountsFilsByInvItem[it.invoice_item_id] || 0;
+      const maxItemRefundableFils = Math.max(
         0,
-        Math.round((itemTotalPrice - alreadyRefundedAmount) * 1000) / 1000,
+        itemTotalPriceFils - alreadyRefundedAmountFils,
       );
-      if (amount > maxItemRefundable + 0.005) {
+      const maxItemRefundable = fromFils(maxItemRefundableFils);
+      if (amountFils > maxItemRefundableFils + FILS_TOLERANCE) {
         throw new Error(
           `Cannot refund ${amount.toFixed(3)} KWD for item "${invItem.item_name}". Maximum refundable balance remaining is ${maxItemRefundable.toFixed(3)} KWD.`,
         );
       }
+
+      const cappedAmountFils = Math.min(amountFils, maxItemRefundableFils);
 
       validatedItems.push({
         invoice_item_id: invItem.id,
         inventory_item_id: invItem.inventory_item_id,
         meters: effectiveMeters,
         quantity_refunded: effectiveQty,
-        amount_refunded: amount,
+        stock_units: isMeteredRefund ? 1 : effectiveQty,
+        amount_refunded: fromFils(cappedAmountFils),
+        cost_per_meter_snapshot: roundKwd(invItem.cost_per_meter_snapshot || 0),
       });
-      totalRefundAmount = Math.round((totalRefundAmount + amount) * 1000) / 1000;
+      totalRefundAmountFils += cappedAmountFils;
     }
 
     if (validatedItems.length === 0) {
       throw new Error("No valid items to refund");
     }
 
-    if (totalRefundAmount > maxInvoiceRefundable + 0.005) {
+    const totalRefundAmount = fromFils(totalRefundAmountFils);
+    if (totalRefundAmountFils > maxInvoiceRefundableFils + FILS_TOLERANCE) {
       throw new Error(
         `Total refund amount (${totalRefundAmount.toFixed(3)} KWD) exceeds remaining refundable invoice balance (${maxInvoiceRefundable.toFixed(3)} KWD).`,
       );
     }
 
-    const paymentsTotal = payments.reduce((s, p) => Math.round((s + parseFloat(p.amount || 0)) * 1000) / 1000, 0);
-    if (Math.abs(paymentsTotal - totalRefundAmount) > 0.01) {
-      throw new Error(`Payments total (${paymentsTotal.toFixed(3)}) must match refund amount (${totalRefundAmount.toFixed(3)})`);
+    const cleanPayments = (Array.isArray(payments) ? payments : [])
+      .map((p) => ({
+        method: p.method,
+        amount: roundKwd(p.amount),
+        reference_number: p.reference_number || null,
+      }))
+      .filter((p) => toFils(p.amount) > 0);
+
+    const paymentsTotalFils = sumToFils(cleanPayments.map((p) => p.amount));
+    const paymentsTotal = fromFils(paymentsTotalFils);
+    if (Math.abs(paymentsTotalFils - totalRefundAmountFils) > FILS_TOLERANCE) {
+      throw new Error(
+        `Payments total (${paymentsTotal.toFixed(3)}) must match refund amount (${totalRefundAmount.toFixed(3)})`,
+      );
     }
 
     const refundNumber = `REF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -344,8 +402,11 @@ export const createRefund = async (req, res) => {
       transaction: t,
     });
 
-    const year = new Date().getFullYear();
-    const prefix = `CN-${year}-`;
+    const kuwaitYear = new Date().toLocaleDateString("en-CA", {
+      timeZone: KUWAIT_TIMEZONE,
+      year: "numeric",
+    });
+    const prefix = `CN-${kuwaitYear}-`;
     const [cnResult] = await sequelize.query(
       `SELECT COALESCE(MAX(
         CAST(REGEXP_REPLACE(credit_note_number, '^CN-[0-9]+-', '') AS INTEGER)
@@ -379,6 +440,7 @@ export const createRefund = async (req, res) => {
         meters: it.meters,
         quantity_refunded: it.quantity_refunded,
         amount_refunded: it.amount_refunded,
+        cost_per_meter_snapshot: it.cost_per_meter_snapshot,
       })),
       { transaction: t },
     );
@@ -408,7 +470,7 @@ export const createRefund = async (req, res) => {
         const restored = applyRefundToStock(
           invItem,
           it.meters,
-          it.quantity_refunded,
+          it.stock_units,
         );
         invItem.quantity = restored.quantity;
         invItem.length_m = restored.length_m;
@@ -426,25 +488,27 @@ export const createRefund = async (req, res) => {
       );
     }
 
-    await RefundPayment.schema(schema).bulkCreate(
-      payments.map((p) => ({
-        refund_id: refund.id,
-        method: p.method,
-        amount: parseFloat(p.amount),
-        reference_number: p.reference_number || null,
-      })),
-      { transaction: t },
-    );
+    if (cleanPayments.length > 0) {
+      await RefundPayment.schema(schema).bulkCreate(
+        cleanPayments.map((p) => ({
+          refund_id: refund.id,
+          method: p.method,
+          amount: p.amount,
+          reference_number: p.reference_number,
+        })),
+        { transaction: t },
+      );
+    }
 
     const [sumResult] = await sequelize.query(
-      `SELECT COALESCE(SUM(total_amount), 0)::float AS total FROM "${schema}".refunds WHERE invoice_id = :invoiceId`,
+      `SELECT COALESCE(SUM(total_amount), 0) AS total FROM "${schema}".refunds WHERE invoice_id = :invoiceId AND status = 'Completed'`,
       { replacements: { invoiceId: invoice.id }, type: sequelize.QueryTypes.SELECT, transaction: t }
     );
-    const totalRefundedSoFar = parseFloat(sumResult?.total || 0);
+    const totalRefundedFils = toFils(sumResult?.total || 0);
     const newStatus =
-      totalRefundedSoFar >= invoiceTotal - 0.01
+      totalRefundedFils >= invoiceTotalFils - FILS_TOLERANCE
         ? "Refunded"
-        : totalRefundedSoFar > 0
+        : totalRefundedFils > 0
           ? "Partially Refunded"
           : invoice.status;
     if (newStatus !== invoice.status) {

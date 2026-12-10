@@ -2,6 +2,20 @@ import { Op } from "sequelize";
 import sequelize from "../../config/database.js";
 import logger from "../../utils/logger.js";
 import { cacheGet, cacheSet } from "../../config/redis.js";
+import { startOfKuwaitDay, endOfKuwaitDay } from "../../utils/kuwaitTime.js";
+import { fromFils, toFils } from "../../utils/filsMath.js";
+
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const FINALIZED_INVOICE_STATUSES_SQL =
+  "'Paid', 'Partially Paid', 'Unpaid', 'Partially Refunded', 'Refunded'";
+
+const parseAnalyticsBoundary = (raw, boundary) => {
+  const str = String(raw || "").trim();
+  if (DATE_ONLY_RE.test(str)) {
+    return boundary === "end" ? endOfKuwaitDay(str) : startOfKuwaitDay(str);
+  }
+  return new Date(raw);
+};
 
 export const getDashboardAnalytics = async (req, res) => {
   try {
@@ -21,8 +35,8 @@ export const getDashboardAnalytics = async (req, res) => {
       });
     }
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = parseAnalyticsBoundary(startDate, "start");
+    const end = parseAnalyticsBoundary(endDate, "end");
     if (isNaN(start.getTime()) || isNaN(end.getTime())) {
       return res.status(400).json({
         message:
@@ -77,60 +91,6 @@ export const getDashboardAnalytics = async (req, res) => {
         );
         const truncUnit = daysDiff <= 31 ? "day" : daysDiff <= 92 ? "week" : "month";
 
-        const invoiceRefundJoinSql = `
-          LEFT JOIN (
-            SELECT
-              r.invoice_id,
-              SUM(COALESCE(r.total_amount, 0)) AS refunded_amount,
-              SUM(COALESCE(ri_agg.refunded_meters, 0)) AS refunded_meters,
-              SUM(COALESCE(ri_agg.refunded_cost, 0)) AS refunded_cost
-            FROM "${schema}".refunds r
-            INNER JOIN "${schema}".invoices inv_r ON r.invoice_id = inv_r.id
-            LEFT JOIN (
-              SELECT
-                ri.refund_id,
-                SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_meters,
-                SUM(COALESCE(it2.cost_per_meter_snapshot, ii2.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_cost
-              FROM "${schema}".refund_items ri
-              INNER JOIN "${schema}".refunds r_sub ON ri.refund_id = r_sub.id
-              INNER JOIN "${schema}".invoices inv_rs ON r_sub.invoice_id = inv_rs.id
-              LEFT JOIN "${schema}".invoice_items it2 ON ri.invoice_item_id = it2.id
-              LEFT JOIN "${schema}".inventory_items ii2 ON ri.inventory_item_id = ii2.id
-              WHERE r_sub.status = 'Completed'
-                AND inv_rs.created_at BETWEEN :start AND :end
-                AND inv_rs.status = 'Partially Refunded'
-                ${branchSql.replace(/inv\./g, "inv_rs.")}
-              GROUP BY ri.refund_id
-            ) ri_agg ON ri_agg.refund_id = r.id
-            WHERE r.status = 'Completed'
-              AND inv_r.created_at BETWEEN :start AND :end
-              AND inv_r.status = 'Partially Refunded'
-              ${branchSql.replace(/inv\./g, "inv_r.")}
-            GROUP BY r.invoice_id
-          ) ref_inv ON ref_inv.invoice_id = inv.id
-        `;
-
-        const itemRefundJoinSql = `
-          LEFT JOIN (
-            SELECT
-              ri.invoice_item_id,
-              SUM(COALESCE(ri.amount_refunded, 0)) AS refunded_amount,
-              SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_meters,
-              SUM(COALESCE(ri.quantity_refunded, 1)) AS refunded_qty,
-              SUM(COALESCE(it2.cost_per_meter_snapshot, ii2.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_cost
-            FROM "${schema}".refund_items ri
-            INNER JOIN "${schema}".refunds r ON ri.refund_id = r.id
-            INNER JOIN "${schema}".invoices inv_r ON r.invoice_id = inv_r.id
-            LEFT JOIN "${schema}".invoice_items it2 ON ri.invoice_item_id = it2.id
-            LEFT JOIN "${schema}".inventory_items ii2 ON ri.inventory_item_id = ii2.id
-            WHERE r.status = 'Completed'
-              AND inv_r.created_at BETWEEN :start AND :end
-              AND inv_r.status = 'Partially Refunded'
-              ${branchSql.replace(/inv\./g, "inv_r.")}
-            GROUP BY ri.invoice_item_id
-          ) ref_item ON ref_item.invoice_item_id = it.id
-        `;
-
         const safeQuery = async (sql) => {
           try {
             return await sequelize.query(sql, {
@@ -170,7 +130,7 @@ export const getDashboardAnalytics = async (req, res) => {
                 INNER JOIN "${schema}".invoices inv2 ON it.invoice_id = inv2.id
                 LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
                 WHERE inv2.created_at BETWEEN :start AND :end
-                  AND inv2.status IN ('Paid', 'Partially Refunded')
+                  AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
                   ${branchSql.replace(/inv\./g, "inv2.")}
               ), 0) AS total_cost,
               COALESCE((
@@ -178,12 +138,12 @@ export const getDashboardAnalytics = async (req, res) => {
                 FROM "${schema}".invoice_items it
                 INNER JOIN "${schema}".invoices inv2 ON it.invoice_id = inv2.id
                 WHERE inv2.created_at BETWEEN :start AND :end
-                  AND inv2.status IN ('Paid', 'Partially Refunded')
+                  AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
                   ${branchSql.replace(/inv\./g, "inv2.")}
               ), 0) AS total_quantity
             FROM "${schema}".invoices inv
             WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
+              AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
               ${branchSql}
             `,
             { replacements: baseReplacements, type: sequelize.QueryTypes.SELECT },
@@ -197,8 +157,8 @@ export const getDashboardAnalytics = async (req, res) => {
                 FROM "${schema}".refund_items ri
                 INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
                 INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
-                WHERE inv2.created_at BETWEEN :start AND :end
-                  AND inv2.status = 'Partially Refunded'
+                WHERE r2.created_at BETWEEN :start AND :end
+                  AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
                   AND r2.status = 'Completed'
                   ${branchSql.replace(/inv\./g, "inv2.")}
               ), 0) AS refunded_meters,
@@ -207,27 +167,27 @@ export const getDashboardAnalytics = async (req, res) => {
                 FROM "${schema}".refund_items ri
                 INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
                 INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
-                WHERE inv2.created_at BETWEEN :start AND :end
-                  AND inv2.status = 'Partially Refunded'
+                WHERE r2.created_at BETWEEN :start AND :end
+                  AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
                   AND r2.status = 'Completed'
                   ${branchSql.replace(/inv\./g, "inv2.")}
               ), 0) AS refunded_quantity,
               COALESCE((
-                SELECT SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1))
+                SELECT SUM(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1))
                 FROM "${schema}".refund_items ri
                 INNER JOIN "${schema}".refunds r2 ON ri.refund_id = r2.id
                 INNER JOIN "${schema}".invoices inv2 ON r2.invoice_id = inv2.id
                 LEFT JOIN "${schema}".invoice_items it ON ri.invoice_item_id = it.id
                 LEFT JOIN "${schema}".inventory_items ii ON ri.inventory_item_id = ii.id
-                WHERE inv2.created_at BETWEEN :start AND :end
-                  AND inv2.status = 'Partially Refunded'
+                WHERE r2.created_at BETWEEN :start AND :end
+                  AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
                   AND r2.status = 'Completed'
                   ${branchSql.replace(/inv\./g, "inv2.")}
               ), 0) AS refunded_cost
             FROM "${schema}".refunds r
             INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
-            WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status = 'Partially Refunded'
+            WHERE r.created_at BETWEEN :start AND :end
+              AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
               AND r.status = 'Completed'
               ${branchSql}
             `,
@@ -236,49 +196,112 @@ export const getDashboardAnalytics = async (req, res) => {
           sequelize.query(
             `
             SELECT
-              TO_CHAR(DATE_TRUNC('${truncUnit}', inv.created_at AT TIME ZONE 'Asia/Kuwait'), 'YYYY-MM-DD') AS date,
-              GREATEST(0, COALESCE(SUM(inv.total_amount), 0) - COALESCE(SUM(ref_inv.refunded_amount), 0)) AS revenue,
-              GREATEST(0, COALESCE(SUM(inv.total_meters), 0) - COALESCE(SUM(ref_inv.refunded_meters), 0)) AS meters,
-              COUNT(inv.id)::int AS quantity,
-              GREATEST(0, COALESCE(SUM(item_costs.cost), 0) - COALESCE(SUM(ref_inv.refunded_cost), 0)) AS cost
-            FROM "${schema}".invoices inv
-            LEFT JOIN (
+              date,
+              GREATEST(0, COALESCE(SUM(revenue), 0)) AS revenue,
+              GREATEST(0, COALESCE(SUM(meters), 0)) AS meters,
+              COALESCE(SUM(quantity), 0)::int AS quantity,
+              GREATEST(0, COALESCE(SUM(cost), 0)) AS cost
+            FROM (
               SELECT
-                it.invoice_id,
-                SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)) AS cost
-              FROM "${schema}".invoice_items it
-              INNER JOIN "${schema}".invoices inv_sub ON it.invoice_id = inv_sub.id
-              LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
-              WHERE inv_sub.created_at BETWEEN :start AND :end
-                AND inv_sub.status IN ('Paid', 'Partially Refunded')
-                ${branchSql.replace(/inv\./g, "inv_sub.")}
-              GROUP BY it.invoice_id
-            ) item_costs ON item_costs.invoice_id = inv.id
-            ${invoiceRefundJoinSql}
-            WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
-              ${branchSql}
-            GROUP BY DATE_TRUNC('${truncUnit}', inv.created_at AT TIME ZONE 'Asia/Kuwait')
-            ORDER BY DATE_TRUNC('${truncUnit}', inv.created_at AT TIME ZONE 'Asia/Kuwait') ASC
+                TO_CHAR(DATE_TRUNC('${truncUnit}', inv.created_at AT TIME ZONE 'Asia/Kuwait'), 'YYYY-MM-DD') AS date,
+                COALESCE(inv.total_amount, 0) AS revenue,
+                COALESCE(inv.total_meters, 0) AS meters,
+                1::int AS quantity,
+                COALESCE(item_costs.cost, 0) AS cost
+              FROM "${schema}".invoices inv
+              LEFT JOIN (
+                SELECT
+                  it.invoice_id,
+                  SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)) AS cost
+                FROM "${schema}".invoice_items it
+                INNER JOIN "${schema}".invoices inv_sub ON it.invoice_id = inv_sub.id
+                LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
+                WHERE inv_sub.created_at BETWEEN :start AND :end
+                  AND inv_sub.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                  ${branchSql.replace(/inv\./g, "inv_sub.")}
+                GROUP BY it.invoice_id
+              ) item_costs ON item_costs.invoice_id = inv.id
+              WHERE inv.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+
+              UNION ALL
+
+              SELECT
+                TO_CHAR(DATE_TRUNC('${truncUnit}', r.created_at AT TIME ZONE 'Asia/Kuwait'), 'YYYY-MM-DD') AS date,
+                -COALESCE(r.total_amount, 0) AS revenue,
+                -COALESCE(ri_agg.refunded_meters, 0) AS meters,
+                0::int AS quantity,
+                -COALESCE(ri_agg.refunded_cost, 0) AS cost
+              FROM "${schema}".refunds r
+              INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
+              LEFT JOIN (
+                SELECT
+                  ri.refund_id,
+                  SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_meters,
+                  SUM(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it2.cost_per_meter_snapshot, ii2.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_cost
+                FROM "${schema}".refund_items ri
+                INNER JOIN "${schema}".refunds r_sub ON ri.refund_id = r_sub.id
+                INNER JOIN "${schema}".invoices inv_rs ON r_sub.invoice_id = inv_rs.id
+                LEFT JOIN "${schema}".invoice_items it2 ON ri.invoice_item_id = it2.id
+                LEFT JOIN "${schema}".inventory_items ii2 ON ri.inventory_item_id = ii2.id
+                WHERE r_sub.status = 'Completed'
+                  AND r_sub.created_at BETWEEN :start AND :end
+                  AND inv_rs.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                  ${branchSql.replace(/inv\./g, "inv_rs.")}
+                GROUP BY ri.refund_id
+              ) ri_agg ON ri_agg.refund_id = r.id
+              WHERE r.status = 'Completed'
+                AND r.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+            ) trend_entries
+            GROUP BY date
+            ORDER BY date ASC
             `,
             { replacements: baseReplacements, type: sequelize.QueryTypes.SELECT },
           ),
           sequelize.query(
             `
             SELECT
-              COALESCE(NULLIF(ii.pattern, ''), COALESCE(it.fabric_type, ii.fabric_type, 'Other')) AS name,
-              GREATEST(0, COALESCE(SUM(it.total_price), 0) - COALESCE(SUM(ref_item.refunded_amount), 0)) AS revenue,
-              GREATEST(0, COALESCE(SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)), 0) - COALESCE(SUM(ref_item.refunded_cost), 0)) AS cost,
-              GREATEST(0, COALESCE(SUM(COALESCE(it.quantity, 1)), 0) - COALESCE(SUM(ref_item.refunded_qty), 0))::int AS quantity,
-              GREATEST(0, COALESCE(SUM(COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)), 0) - COALESCE(SUM(ref_item.refunded_meters), 0)) AS meters
-            FROM "${schema}".invoice_items it
-            INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
-            LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
-            ${itemRefundJoinSql}
-            WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
-              ${branchSql}
-            GROUP BY COALESCE(NULLIF(ii.pattern, ''), COALESCE(it.fabric_type, ii.fabric_type, 'Other'))
+              name,
+              GREATEST(0, COALESCE(SUM(revenue), 0)) AS revenue,
+              GREATEST(0, COALESCE(SUM(cost), 0)) AS cost,
+              GREATEST(0, COALESCE(SUM(quantity), 0))::int AS quantity,
+              GREATEST(0, COALESCE(SUM(meters), 0)) AS meters
+            FROM (
+              SELECT
+                COALESCE(NULLIF(ii.pattern, ''), COALESCE(it.fabric_type, ii.fabric_type, 'Other')) AS name,
+                COALESCE(it.total_price, 0) AS revenue,
+                COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1) AS cost,
+                COALESCE(it.quantity, 1) AS quantity,
+                COALESCE(it.meters, 0) * COALESCE(it.quantity, 1) AS meters
+              FROM "${schema}".invoice_items it
+              INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
+              LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
+              WHERE inv.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+
+              UNION ALL
+
+              SELECT
+                COALESCE(NULLIF(ii.pattern, ''), COALESCE(it.fabric_type, ii.fabric_type, 'Other')) AS name,
+                -COALESCE(ri.amount_refunded, 0) AS revenue,
+                -(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS cost,
+                -COALESCE(ri.quantity_refunded, 1) AS quantity,
+                -(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS meters
+              FROM "${schema}".refund_items ri
+              INNER JOIN "${schema}".refunds r ON ri.refund_id = r.id
+              INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
+              LEFT JOIN "${schema}".invoice_items it ON ri.invoice_item_id = it.id
+              LEFT JOIN "${schema}".inventory_items ii ON COALESCE(ri.inventory_item_id, it.inventory_item_id) = ii.id
+              WHERE r.status = 'Completed'
+                AND r.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+            ) cat_entries
+            GROUP BY name
             ORDER BY revenue DESC
             `,
             { replacements: baseReplacements, type: sequelize.QueryTypes.SELECT },
@@ -286,19 +309,44 @@ export const getDashboardAnalytics = async (req, res) => {
           sequelize.query(
             `
             SELECT
-              COALESCE(it.fabric_type, ii.fabric_type, 'Other') AS fabric_type,
-              GREATEST(0, COALESCE(SUM(it.total_price), 0) - COALESCE(SUM(ref_item.refunded_amount), 0)) AS revenue,
-              GREATEST(0, COALESCE(SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)), 0) - COALESCE(SUM(ref_item.refunded_cost), 0)) AS cost,
-              GREATEST(0, COALESCE(SUM(COALESCE(it.quantity, 1)), 0) - COALESCE(SUM(ref_item.refunded_qty), 0))::int AS quantity,
-              GREATEST(0, COALESCE(SUM(COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)), 0) - COALESCE(SUM(ref_item.refunded_meters), 0)) AS meters
-            FROM "${schema}".invoice_items it
-            INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
-            LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
-            ${itemRefundJoinSql}
-            WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
-              ${branchSql}
-            GROUP BY COALESCE(it.fabric_type, ii.fabric_type, 'Other')
+              fabric_type,
+              GREATEST(0, COALESCE(SUM(revenue), 0)) AS revenue,
+              GREATEST(0, COALESCE(SUM(cost), 0)) AS cost,
+              GREATEST(0, COALESCE(SUM(quantity), 0))::int AS quantity,
+              GREATEST(0, COALESCE(SUM(meters), 0)) AS meters
+            FROM (
+              SELECT
+                COALESCE(it.fabric_type, ii.fabric_type, 'Other') AS fabric_type,
+                COALESCE(it.total_price, 0) AS revenue,
+                COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1) AS cost,
+                COALESCE(it.quantity, 1) AS quantity,
+                COALESCE(it.meters, 0) * COALESCE(it.quantity, 1) AS meters
+              FROM "${schema}".invoice_items it
+              INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
+              LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
+              WHERE inv.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+
+              UNION ALL
+
+              SELECT
+                COALESCE(it.fabric_type, ii.fabric_type, 'Other') AS fabric_type,
+                -COALESCE(ri.amount_refunded, 0) AS revenue,
+                -(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS cost,
+                -COALESCE(ri.quantity_refunded, 1) AS quantity,
+                -(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS meters
+              FROM "${schema}".refund_items ri
+              INNER JOIN "${schema}".refunds r ON ri.refund_id = r.id
+              INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
+              LEFT JOIN "${schema}".invoice_items it ON ri.invoice_item_id = it.id
+              LEFT JOIN "${schema}".inventory_items ii ON COALESCE(ri.inventory_item_id, it.inventory_item_id) = ii.id
+              WHERE r.status = 'Completed'
+                AND r.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+            ) fab_entries
+            GROUP BY fabric_type
             ORDER BY revenue DESC
             `,
             { replacements: baseReplacements, type: sequelize.QueryTypes.SELECT },
@@ -306,31 +354,72 @@ export const getDashboardAnalytics = async (req, res) => {
           sequelize.query(
             `
             SELECT
-              inv.branch_id,
-              COALESCE(b.name, 'Unknown') AS name,
-              GREATEST(0, COALESCE(SUM(inv.total_amount), 0) - COALESCE(SUM(ref_inv.refunded_amount), 0)) AS revenue,
-              GREATEST(0, COALESCE(SUM(inv.total_meters), 0) - COALESCE(SUM(ref_inv.refunded_meters), 0)) AS meters,
-              COUNT(inv.id)::int AS quantity,
-              GREATEST(0, COALESCE(SUM(item_costs.cost), 0) - COALESCE(SUM(ref_inv.refunded_cost), 0)) AS cost
-            FROM "${schema}".invoices inv
-            LEFT JOIN "${schema}".branches b ON b.id = inv.branch_id
-            LEFT JOIN (
+              branch_id,
+              name,
+              GREATEST(0, COALESCE(SUM(revenue), 0)) AS revenue,
+              GREATEST(0, COALESCE(SUM(meters), 0)) AS meters,
+              COALESCE(SUM(quantity), 0)::int AS quantity,
+              GREATEST(0, COALESCE(SUM(cost), 0)) AS cost
+            FROM (
               SELECT
-                it.invoice_id,
-                SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)) AS cost
-              FROM "${schema}".invoice_items it
-              INNER JOIN "${schema}".invoices inv_sub ON it.invoice_id = inv_sub.id
-              LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
-              WHERE inv_sub.created_at BETWEEN :start AND :end
-                AND inv_sub.status IN ('Paid', 'Partially Refunded')
-                ${branchSql.replace(/inv\./g, "inv_sub.")}
-              GROUP BY it.invoice_id
-            ) item_costs ON item_costs.invoice_id = inv.id
-            ${invoiceRefundJoinSql}
-            WHERE inv.created_at BETWEEN :start AND :end
-              AND inv.status IN ('Paid', 'Partially Refunded')
-              ${branchSql}
-            GROUP BY inv.branch_id, b.name
+                inv.branch_id,
+                COALESCE(b.name, 'Unknown') AS name,
+                COALESCE(inv.total_amount, 0) AS revenue,
+                COALESCE(inv.total_meters, 0) AS meters,
+                1::int AS quantity,
+                COALESCE(item_costs.cost, 0) AS cost
+              FROM "${schema}".invoices inv
+              LEFT JOIN "${schema}".branches b ON b.id = inv.branch_id
+              LEFT JOIN (
+                SELECT
+                  it.invoice_id,
+                  SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)) AS cost
+                FROM "${schema}".invoice_items it
+                INNER JOIN "${schema}".invoices inv_sub ON it.invoice_id = inv_sub.id
+                LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
+                WHERE inv_sub.created_at BETWEEN :start AND :end
+                  AND inv_sub.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                  ${branchSql.replace(/inv\./g, "inv_sub.")}
+                GROUP BY it.invoice_id
+              ) item_costs ON item_costs.invoice_id = inv.id
+              WHERE inv.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+
+              UNION ALL
+
+              SELECT
+                inv.branch_id,
+                COALESCE(b.name, 'Unknown') AS name,
+                -COALESCE(r.total_amount, 0) AS revenue,
+                -COALESCE(ri_agg.refunded_meters, 0) AS meters,
+                0::int AS quantity,
+                -COALESCE(ri_agg.refunded_cost, 0) AS cost
+              FROM "${schema}".refunds r
+              INNER JOIN "${schema}".invoices inv ON r.invoice_id = inv.id
+              LEFT JOIN "${schema}".branches b ON b.id = inv.branch_id
+              LEFT JOIN (
+                SELECT
+                  ri.refund_id,
+                  SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_meters,
+                  SUM(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it2.cost_per_meter_snapshot, ii2.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_cost
+                FROM "${schema}".refund_items ri
+                INNER JOIN "${schema}".refunds r_sub ON ri.refund_id = r_sub.id
+                INNER JOIN "${schema}".invoices inv_rs ON r_sub.invoice_id = inv_rs.id
+                LEFT JOIN "${schema}".invoice_items it2 ON ri.invoice_item_id = it2.id
+                LEFT JOIN "${schema}".inventory_items ii2 ON ri.inventory_item_id = ii2.id
+                WHERE r_sub.status = 'Completed'
+                  AND r_sub.created_at BETWEEN :start AND :end
+                  AND inv_rs.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                  ${branchSql.replace(/inv\./g, "inv_rs.")}
+                GROUP BY ri.refund_id
+              ) ri_agg ON ri_agg.refund_id = r.id
+              WHERE r.status = 'Completed'
+                AND r.created_at BETWEEN :start AND :end
+                AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                ${branchSql}
+            ) branch_entries
+            GROUP BY branch_id, name
             ORDER BY revenue DESC
             `,
             { replacements: baseReplacements, type: sequelize.QueryTypes.SELECT },
@@ -338,55 +427,107 @@ export const getDashboardAnalytics = async (req, res) => {
           includeExtended
             ? safeQuery(`
                 SELECT
-                  ip.method,
-                  GREATEST(0, COALESCE(SUM(ip.amount), 0) - COALESCE(MAX(rp_agg.refunded_amount), 0)) AS amount,
-                  COUNT(DISTINCT ip.invoice_id)::int AS transactions
-                FROM "${schema}".invoice_payments ip
-                INNER JOIN "${schema}".invoices inv ON ip.invoice_id = inv.id
-                LEFT JOIN (
+                  COALESCE(ip_agg.method, rp_agg.method) AS method,
+                  COALESCE(ip_agg.paid_amount, 0) - COALESCE(rp_agg.refunded_amount, 0) AS amount,
+                  COALESCE(ip_agg.transactions, 0)::int AS transactions
+                FROM (
                   SELECT
-                    rp.method,
-                    SUM(COALESCE(rp.amount, 0)) AS refunded_amount
+                    ip.method::text AS method,
+                    COALESCE(SUM(ip.amount), 0) AS paid_amount,
+                    COUNT(DISTINCT ip.invoice_id)::int AS transactions
+                  FROM "${schema}".invoice_payments ip
+                  INNER JOIN "${schema}".invoices inv ON ip.invoice_id = inv.id
+                  WHERE ip.created_at BETWEEN :start AND :end
+                    AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                    ${branchSql}
+                  GROUP BY ip.method::text
+                ) ip_agg
+                FULL OUTER JOIN (
+                  SELECT
+                    rp.method::text AS method,
+                    COALESCE(SUM(rp.amount), 0) AS refunded_amount
                   FROM "${schema}".refund_payments rp
                   INNER JOIN "${schema}".refunds r ON rp.refund_id = r.id
                   INNER JOIN "${schema}".invoices inv2 ON r.invoice_id = inv2.id
-                  WHERE inv2.created_at BETWEEN :start AND :end
-                    AND inv2.status = 'Partially Refunded'
+                  WHERE r.created_at BETWEEN :start AND :end
                     AND r.status = 'Completed'
+                    AND inv2.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
                     ${branchSql.replace(/inv\./g, "inv2.")}
-                  GROUP BY rp.method
-                ) rp_agg ON rp_agg.method::text = ip.method::text
-                WHERE inv.created_at BETWEEN :start AND :end
-                  AND inv.status IN ('Paid', 'Partially Refunded')
-                  ${branchSql}
-                GROUP BY ip.method
+                  GROUP BY rp.method::text
+                ) rp_agg ON rp_agg.method = ip_agg.method
                 ORDER BY amount DESC
               `)
             : Promise.resolve([]),
           includeExtended
             ? safeQuery(`
                 SELECT
-                  inv.created_by AS user_id,
-                  COALESCE(u.full_name, u.username, 'Staff') AS name,
-                  GREATEST(0, COALESCE(SUM(inv.total_amount), 0) - COALESCE(SUM(ref_inv.refunded_amount), 0)) AS revenue,
-                  GREATEST(0, COALESCE(SUM(inv.total_meters), 0) - COALESCE(SUM(ref_inv.refunded_meters), 0)) AS meters,
-                  COUNT(inv.id)::int AS transactions,
-                  GREATEST(0, COALESCE(SUM(item_costs.cost), 0) - COALESCE(SUM(ref_inv.refunded_cost), 0)) AS cost
-                FROM "${schema}".invoices inv
-                LEFT JOIN "${schema}".users u ON u.id = inv.created_by
-                LEFT JOIN (
+                  user_id,
+                  name,
+                  GREATEST(0, COALESCE(SUM(revenue), 0)) AS revenue,
+                  GREATEST(0, COALESCE(SUM(meters), 0)) AS meters,
+                  COALESCE(SUM(transactions), 0)::int AS transactions,
+                  GREATEST(0, COALESCE(SUM(cost), 0)) AS cost
+                FROM (
                   SELECT
-                    it.invoice_id,
-                    SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)) AS cost
-                  FROM "${schema}".invoice_items it
-                  LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
-                  GROUP BY it.invoice_id
-                ) item_costs ON item_costs.invoice_id = inv.id
-                ${invoiceRefundJoinSql}
-                WHERE inv.created_at BETWEEN :start AND :end
-                  AND inv.status IN ('Paid', 'Partially Refunded')
-                  ${branchSql}
-                GROUP BY inv.created_by, u.full_name, u.username
+                    inv.created_by AS user_id,
+                    COALESCE(u.full_name, u.username, 'Staff') AS name,
+                    COALESCE(inv.total_amount, 0) AS revenue,
+                    COALESCE(inv.total_meters, 0) AS meters,
+                    1::int AS transactions,
+                    COALESCE(item_costs.cost, 0) AS cost
+                  FROM "${schema}".invoices inv
+                  LEFT JOIN "${schema}".users u ON u.id = inv.created_by
+                  LEFT JOIN (
+                    SELECT
+                      it.invoice_id,
+                      SUM(COALESCE(it.cost_per_meter_snapshot, ii.cost_per_meter, 0) * COALESCE(it.meters, 0) * COALESCE(it.quantity, 1)) AS cost
+                    FROM "${schema}".invoice_items it
+                    INNER JOIN "${schema}".invoices inv_sub ON it.invoice_id = inv_sub.id
+                    LEFT JOIN "${schema}".inventory_items ii ON it.inventory_item_id = ii.id
+                    WHERE inv_sub.created_at BETWEEN :start AND :end
+                      AND inv_sub.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                      ${branchSql.replace(/inv\./g, "inv_sub.")}
+                    GROUP BY it.invoice_id
+                  ) item_costs ON item_costs.invoice_id = inv.id
+                  WHERE inv.created_at BETWEEN :start AND :end
+                    AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                    ${branchSql}
+
+                  UNION ALL
+
+                  SELECT
+                    inv_r.created_by AS user_id,
+                    COALESCE(u_r.full_name, u_r.username, 'Staff') AS name,
+                    -COALESCE(r.total_amount, 0) AS revenue,
+                    -COALESCE(ri_agg.refunded_meters, 0) AS meters,
+                    0::int AS transactions,
+                    -COALESCE(ri_agg.refunded_cost, 0) AS cost
+                  FROM "${schema}".refunds r
+                  INNER JOIN "${schema}".invoices inv_r ON r.invoice_id = inv_r.id
+                  LEFT JOIN "${schema}".users u_r ON u_r.id = inv_r.created_by
+                  LEFT JOIN (
+                    SELECT
+                      ri.refund_id,
+                      SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_meters,
+                      SUM(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it2.cost_per_meter_snapshot, ii2.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_cost
+                    FROM "${schema}".refund_items ri
+                    INNER JOIN "${schema}".refunds r_sub ON ri.refund_id = r_sub.id
+                    INNER JOIN "${schema}".invoices inv_rs ON r_sub.invoice_id = inv_rs.id
+                    LEFT JOIN "${schema}".invoice_items it2 ON ri.invoice_item_id = it2.id
+                    LEFT JOIN "${schema}".inventory_items ii2 ON ri.inventory_item_id = ii2.id
+                    WHERE r_sub.status = 'Completed'
+                      AND r_sub.created_at BETWEEN :start AND :end
+                      AND inv_rs.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                      ${branchSql.replace(/inv\./g, "inv_rs.")}
+                    GROUP BY ri.refund_id
+                  ) ri_agg ON ri_agg.refund_id = r.id
+                  WHERE r.status = 'Completed'
+                    AND r.created_at BETWEEN :start AND :end
+                    AND inv_r.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+                    ${branchSql.replace(/inv\./g, "inv_r.")}
+                ) staff_entries
+                GROUP BY user_id, name
+                HAVING COALESCE(SUM(transactions), 0) > 0 OR COALESCE(SUM(revenue), 0) <> 0
                 ORDER BY revenue DESC
                 LIMIT 10
               `)
@@ -415,7 +556,7 @@ export const getDashboardAnalytics = async (req, res) => {
                     INNER JOIN "${schema}".invoices inv ON it.invoice_id = inv.id
                     WHERE it.inventory_item_id = ii.id
                       AND inv.created_at BETWEEN :start AND :end
-                      AND inv.status IN ('Paid', 'Partially Refunded')
+                      AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
                   )
                 ORDER BY tied_capital DESC
                 LIMIT 15
@@ -423,21 +564,24 @@ export const getDashboardAnalytics = async (req, res) => {
             : Promise.resolve([]),
         ]);
 
-        const refundedAmount = parseFloat(refundTotals.refunded_amount || 0);
+        const refundedAmountFils = toFils(refundTotals.refunded_amount);
+        const refundedAmount = fromFils(refundedAmountFils);
         const refundedMeters = parseFloat(refundTotals.refunded_meters || 0);
-        const refundedCost = parseFloat(refundTotals.refunded_cost || 0);
+        const refundedCostFils = toFils(refundTotals.refunded_cost);
         const refundedQuantity = parseInt(refundTotals.refunded_quantity || 0, 10);
 
-        const totalRevenue = Math.max(0, parseFloat(kpiRow.revenue || 0) - refundedAmount);
-        const totalCost = Math.max(0, parseFloat(kpiRow.total_cost || 0) - refundedCost);
-        const grossProfit = totalRevenue - totalCost;
-        const profitMargin = totalRevenue > 0 ? (grossProfit / totalRevenue) * 100 : 0;
+        const totalRevenueFils = Math.max(0, toFils(kpiRow.revenue) - refundedAmountFils);
+        const totalCostFils = Math.max(0, toFils(kpiRow.total_cost) - refundedCostFils);
+        const grossProfitFils = totalRevenueFils - totalCostFils;
+        const totalRevenue = fromFils(totalRevenueFils);
+        const grossProfit = fromFils(grossProfitFils);
+        const profitMargin = totalRevenueFils > 0 ? (grossProfitFils / totalRevenueFils) * 100 : 0;
         const totalMetersSold = Math.max(0, parseFloat(kpiRow.meters_sold || 0) - refundedMeters);
         const totalTransactions = parseInt(kpiRow.transactions || 0, 10);
         const totalQuantity = Math.max(0, parseInt(kpiRow.total_quantity || 0, 10) - refundedQuantity);
-        const avgOrderValue = totalTransactions > 0 ? totalRevenue / totalTransactions : 0;
+        const avgOrderValue = totalTransactions > 0 ? fromFils(Math.round(totalRevenueFils / totalTransactions)) : 0;
         const avgMetersPerOrder = totalTransactions > 0 ? totalMetersSold / totalTransactions : 0;
-        const totalDiscount = parseFloat(kpiRow.total_discount || 0);
+        const totalDiscount = fromFils(toFils(kpiRow.total_discount));
 
         const salesTrendWithProfit = salesTrendRows.map((row) => {
           const rev = parseFloat(row.revenue || 0);
@@ -489,17 +633,17 @@ export const getDashboardAnalytics = async (req, res) => {
           };
         });
 
-        const totalPaymentAmount = paymentRows.reduce(
-          (sum, row) => sum + parseFloat(row.amount || 0),
+        const totalPaymentFils = paymentRows.reduce(
+          (sum, row) => sum + toFils(row.amount),
           0,
         );
         const paymentMethods = paymentRows.map((row) => {
-          const amt = parseFloat(row.amount || 0);
+          const amtFils = toFils(row.amount);
           return {
             method: row.method || "Cash",
-            amount: amt,
+            amount: fromFils(amtFils),
             transactions: parseInt(row.transactions || 0, 10),
-            percentage: totalPaymentAmount > 0 ? (amt / totalPaymentAmount) * 100 : 0,
+            percentage: totalPaymentFils > 0 ? (amtFils / totalPaymentFils) * 100 : 0,
           };
         });
 
@@ -591,7 +735,7 @@ export const getDashboardAnalytics = async (req, res) => {
       forceRefresh,
       tenant: req.tenant.slug,
       daysDiff: Math.ceil(
-        (new Date(endDate) - new Date(startDate)) / (1000 * 60 * 60 * 24),
+        (end - start) / (1000 * 60 * 60 * 24),
       ),
     });
 
@@ -625,8 +769,8 @@ export const getDashboardAnalytics = async (req, res) => {
     const shouldCompare = compare === "true" || compare === true;
 
     if (shouldCompare) {
-      const currStart = new Date(startDate);
-      const currEnd = new Date(endDate);
+      const currStart = new Date(start);
+      const currEnd = new Date(end);
 
       let prevStart, prevEnd;
 
@@ -670,7 +814,7 @@ export const getDashboardAnalytics = async (req, res) => {
         default: {
           const diff = currEnd.getTime() - currStart.getTime();
           prevEnd = new Date(currStart.getTime() - 1);
-          prevStart = new Date(currStart.getTime() - diff);
+          prevStart = new Date(prevEnd.getTime() - diff);
           break;
         }
       }
@@ -752,8 +896,8 @@ export const getTopItems = async (req, res) => {
 
     const parsedLimit = Math.min(Math.max(1, parseInt(limit, 10) || 10), 100);
     const replacements = {
-      startDate: startDate ? new Date(startDate) : new Date(0),
-      endDate: endDate ? new Date(endDate) : new Date(),
+      startDate: startDate ? parseAnalyticsBoundary(startDate, "start") : new Date(0),
+      endDate: endDate ? parseAnalyticsBoundary(endDate, "end") : new Date(),
       limit: parsedLimit,
     };
 
@@ -804,16 +948,20 @@ export const getTopItems = async (req, res) => {
           SUM(COALESCE(ri.amount_refunded, 0)) AS refunded_amount,
           SUM(COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_meters,
           SUM(COALESCE(ri.quantity_refunded, 1)) AS refunded_qty,
-          SUM(COALESCE(it2.cost_per_meter_snapshot, ii2.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_cost
+          SUM(COALESCE(NULLIF(ri.cost_per_meter_snapshot, 0), it2.cost_per_meter_snapshot, ii2.cost_per_meter, 0) * COALESCE(ri.meters, 0) * COALESCE(ri.quantity_refunded, 1)) AS refunded_cost
         FROM "${schema}".refund_items ri
         INNER JOIN "${schema}".refunds r ON ri.refund_id = r.id
+        INNER JOIN "${schema}".invoices inv_r ON r.invoice_id = inv_r.id
         LEFT JOIN "${schema}".invoice_items it2 ON ri.invoice_item_id = it2.id
         LEFT JOIN "${schema}".inventory_items ii2 ON ri.inventory_item_id = ii2.id
         WHERE r.status = 'Completed'
+          AND r.created_at BETWEEN :startDate AND :endDate
+          AND inv_r.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
+          ${branchSql.replace(/inv\./g, "inv_r.")}
         GROUP BY ri.invoice_item_id
       ) ref_item ON ref_item.invoice_item_id = it.id
       WHERE inv.created_at BETWEEN :startDate AND :endDate
-        AND inv.status IN ('Paid', 'Partially Refunded')
+        AND inv.status IN (${FINALIZED_INVOICE_STATUSES_SQL})
         ${branchSql}
       GROUP BY ii.id, ii.item_name, ii.pattern, ii.color, COALESCE(ii.fabric_type, it.fabric_type)
       HAVING GREATEST(0, COALESCE(SUM(it.total_price), 0) - COALESCE(SUM(ref_item.refunded_amount), 0)) > 0

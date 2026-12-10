@@ -14,6 +14,11 @@ import {
   drawInvoiceFooterSection,
   fitLogoDimensions,
 } from "./invoicePdfSections.js";
+import {
+  resolveArabicInvoiceItemName,
+  toArabicFabricType,
+  toArabicPaymentMethod,
+} from "./arabicInvoiceLocalization.js";
 
 export const generateInvoicePDF = async (
   invoice,
@@ -170,18 +175,25 @@ export const generateInvoicePDF = async (
     boxWidth - padding * 2 - 2
   );
   invoiceBoxY += fieldSpacing + (salesmanLines.length - 1) * 3.0;
-  const paymentMethodsStr =
-    Array.isArray(invoice.payments) && invoice.payments.length > 0
+  const isProformaInvoice = invoice?.status === "Proforma";
+  const isUnpaidOrPartial =
+    invoice?.status === "Unpaid" || invoice?.status === "Partially Paid";
+  const paymentMethodsStr = isProformaInvoice
+    ? label("proformaInvoice", true)
+    : Array.isArray(invoice.payments) && invoice.payments.length > 0
       ? invoice.payments
           .map((p) => {
             const amount = safeNum(p.amount, 0).toFixed(3);
+            const methodAr = toArabicPaymentMethod(p.method || "Cash");
             const ref = p.reference_number || p.reference || "";
             return ref
-              ? `${p.method || "Cash"}: ${amount} (Ref: ${ref})`
-              : `${p.method || "Cash"}: ${amount}`;
+              ? `${methodAr}: ${amount} (${ref})`
+              : `${methodAr}: ${amount}`;
           })
-          .join(", ")
-      : "Cash";
+          .join(" ، ")
+      : isUnpaidOrPartial
+        ? label("unpaidCredit", true)
+        : toArabicPaymentMethod("Cash");
   const paymentLabelCalc = label("payment", true);
   const paymentTextCalc = `${paymentLabelCalc}: ${paymentMethodsStr}`;
   const paymentLines = doc.splitTextToSize(
@@ -360,7 +372,7 @@ export const generateInvoicePDF = async (
   doc.setFontSize(5.0);
   doc.setTextColor(0, 0, 0);
 
-  let headerX = tableStartX + 0.5;
+  let headerX = tableStartX;
   const headerLabelsAr = [
     "#",
     "Item / الصنف",
@@ -368,7 +380,7 @@ export const generateInvoicePDF = async (
     "Fabric / القماش",
     "Meters / الأمتار",
     "Qty / الكمية",
-    "Price/m",
+    "Price / السعر",
     "Disc / الخصم",
     "Total / الإجمالي",
   ];
@@ -385,9 +397,9 @@ export const generateInvoicePDF = async (
     if (align === "center") {
       textX = headerX + width / 2;
     } else if (align === "right") {
-      textX = headerX + width - 0.5;
+      textX = headerX + width - 1.2;
     } else {
-      textX = headerX + 0.5;
+      textX = headerX + 1.0;
     }
 
     setArFont(true);
@@ -407,7 +419,7 @@ export const generateInvoicePDF = async (
       doc.setFontSize(5.0);
       doc.setTextColor(0, 0, 0);
 
-      let headerX2 = tableStartX + 0.5;
+      let headerX2 = tableStartX;
       headerLabelsAr.forEach((labelAr, lIdx) => {
         const width = colWidths[lIdx];
         const align =
@@ -420,9 +432,9 @@ export const generateInvoicePDF = async (
         if (align === "center") {
           textX = headerX2 + width / 2;
         } else if (align === "right") {
-          textX = headerX2 + width - 0.5;
+          textX = headerX2 + width - 1.2;
         } else {
-          textX = headerX2 + 0.5;
+          textX = headerX2 + 1.0;
         }
 
         setArFont(true);
@@ -459,13 +471,21 @@ export const generateInvoicePDF = async (
     doc.setLineWidth(0.2);
     doc.line(tableStartX, y, tableStartX + tableWidth, y);
 
-    let cellX = tableStartX + 0.5;
+    const arabicItemName = resolveArabicInvoiceItemName({
+      ...inventoryItem,
+      ...item,
+    });
+    const arabicFabricType = toArabicFabricType(
+      item.fabric_type || inventoryItem.fabric_type,
+    );
+
+    let cellX = tableStartX;
     const rowData = [
       { text: String(idx + 1), align: "center", font: false },
-      { text: safeStr(item.item_name, "-"), align: "left", font: false },
+      { text: safeStr(arabicItemName, "-"), align: "left", font: false },
       { text: itemCode, align: "center", font: false },
       {
-        text: safeStr(item.fabric_type, "-"),
+        text: safeStr(arabicFabricType, "-"),
         align: "center",
         font: false,
       },
@@ -477,6 +497,7 @@ export const generateInvoicePDF = async (
     ];
 
     const barcodeColIdx = 2;
+    let extraRowHeight = 0;
     rowData.forEach((cell, cIdx) => {
       const width = colWidths[cIdx];
       doc.setFontSize(cIdx === 8 ? 6.0 : cIdx === barcodeColIdx ? 5.0 : 5.5);
@@ -486,9 +507,9 @@ export const generateInvoicePDF = async (
       if (cell.align === "center") {
         textX = cellX + width / 2;
       } else if (cell.align === "right") {
-        textX = cellX + width - 0.5;
+        textX = cellX + width - 1.2;
       } else {
-        textX = cellX + 0.5;
+        textX = cellX + 1.0;
       }
 
       const cellText = String(cell.text);
@@ -504,14 +525,14 @@ export const generateInvoicePDF = async (
         });
       });
 
-      if (wrapped.length > 1 && cIdx === 0) {
-        y += (wrapped.length - 1) * 2.5;
+      if (wrapped.length > 1) {
+        extraRowHeight = Math.max(extraRowHeight, (wrapped.length - 1) * 2.5);
       }
 
       cellX += width;
     });
 
-    y += rowHeight;
+    y += rowHeight + extraRowHeight;
   });
 
   doc.setDrawColor(...brandDark);
@@ -551,22 +572,27 @@ export const generateInvoicePDF = async (
   );
   y += 4.5;
 
-  const paymentsList =
-    Array.isArray(invoice.payments) && invoice.payments.length > 0
+  const paymentsList = isProformaInvoice
+    ? []
+    : Array.isArray(invoice.payments) && invoice.payments.length > 0
       ? invoice.payments
-      : [{ method: "Cash", amount: safeNum(invoice.total_amount, 0) }];
+      : isUnpaidOrPartial
+        ? []
+        : [{ method: "Cash", amount: safeNum(invoice.total_amount, 0) }];
   const totalPaid = paymentsList.reduce(
     (sum, p) => sum + safeNum(p.amount, 0),
     0
   );
-  const remainingAmount = safeNum(invoice.total_amount, 0) - totalPaid;
+  const remainingAmount = isProformaInvoice
+    ? 0
+    : Math.max(0, safeNum(invoice.total_amount, 0) - totalPaid);
 
   const paymentHeaderHeight = 4.0;
   const rowSpacing = 3.2;
   let paymentSectionHeight = paymentHeaderHeight + 2.5;
 
   paymentsList.forEach((p) => {
-    const methodText = `${safeStr(p.method, "Cash")}:`;
+    const methodText = `${toArabicPaymentMethod(p.method || "Cash")}:`;
     const amountText = `${safeNum(p.amount, 0).toFixed(3)} KWD`;
     const methodLines = doc.splitTextToSize(
       methodText,
@@ -626,7 +652,7 @@ export const generateInvoicePDF = async (
   doc.setTextColor(0, 0, 0);
 
   paymentsList.forEach((p) => {
-    const methodText = `${safeStr(p.method, "Cash")}:`;
+    const methodText = `${toArabicPaymentMethod(p.method || "Cash")}:`;
     const paymentAmount = safeNum(p.amount, 0) || 0;
     const amountText = `${paymentAmount.toFixed(3)} KWD`;
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { addItem } from "../src/domains/inventory/inventory.controller.js";
 import InventoryItem from "../src/domains/inventory/item.model.js";
 import Branch from "../src/domains/store/branch.model.js";
+import sequelize from "../src/config/database.js";
 
 test("addItem blocks non-owner from specifying a different branch_id", async () => {
   const req = {
@@ -147,6 +148,9 @@ test("addItem passes all extended fabric fields including zero price to create",
     findByPk: async () => ({ id: 1 }),
   });
 
+  const origTransaction = sequelize.transaction;
+  sequelize.transaction = async (fn) => fn({});
+
   const req = {
     tenant: { db_schema: "tenant_test", id: 1, slug: "test" },
     user: { id: 1, role: "store_owner", branch_id: 1 },
@@ -197,5 +201,6 @@ test("addItem passes all extended fabric fields including zero price to create",
   } finally {
     InventoryItem.schema = originalSchema;
     Branch.schema = origBranchSchema;
+    sequelize.transaction = origTransaction;
   }
 });
