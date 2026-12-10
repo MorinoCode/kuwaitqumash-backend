@@ -9,6 +9,7 @@ import {
   buildInvoiceEmailContent,
   getMockOutbox,
   clearMockOutbox,
+  verifyEmailTransport,
 } from "./email.service.js";
 
 test("isValidEmail validates emails and blocks header injection", () => {
@@ -170,4 +171,105 @@ test("buildInvoiceEmailContent renders Arabic RTL HTML and escapes untrusted inp
   assert.match(html, /45\.500 KWD/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;/);
+});
+
+test("sendEmail retries transient 429/503 responses and sanitizes sender display names", async () => {
+  let calls = 0;
+  let capturedFrom = null;
+  const mockHttp = {
+    async post(_url, body) {
+      calls += 1;
+      capturedFrom = body.from;
+      if (calls < 2) {
+        const err = new Error("Rate limited");
+        err.response = { status: 429, data: { message: "Too many requests" } };
+        throw err;
+      }
+      return { data: { id: "re_retried_1" } };
+    },
+  };
+
+  const result = await sendEmail(
+    {
+      to: "client@example.com",
+      subject: "Invoice",
+      html: "<p>OK</p>",
+      text: "OK",
+      fromName: 'Al-Noor "Fabrics" <Kuwait>',
+    },
+    {
+      env: {
+        RESEND_API_KEY: "re_key",
+        EMAIL_FROM_ADDRESS: "invoices@qummash.kw",
+        EMAIL_MAX_RETRIES: "2",
+      },
+      httpClient: mockHttp,
+      sleep: async () => {},
+    },
+  );
+
+  assert.equal(calls, 2);
+  assert.equal(result.messageId, "re_retried_1");
+  assert.equal(capturedFrom, "Al-Noor Fabrics Kuwait <invoices@qummash.kw>");
+});
+
+test("sendEmail fails fast on permanent 401/422 errors and surfaces sanitized provider metadata", async () => {
+  let calls = 0;
+  const mockHttp = {
+    async post() {
+      calls += 1;
+      const err = new Error("Request failed");
+      err.response = { status: 401, data: { message: "Key not enabled" } };
+      throw err;
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      sendEmail(
+        { to: "client@example.com", subject: "Test", html: "<p>Hi</p>", text: "Hi" },
+        {
+          env: {
+            BREVO_API_KEY: "xkeysib-bad",
+            EMAIL_FROM_ADDRESS: "invoices@qummash.kw",
+            EMAIL_MAX_RETRIES: "2",
+          },
+          httpClient: mockHttp,
+          sleep: async () => {},
+        },
+      ),
+    (err) =>
+      err.provider === "brevo" &&
+      err.providerStatus === 401 &&
+      err.statusCode === 502 &&
+      err.message.includes("Key not enabled"),
+  );
+  assert.equal(calls, 1);
+});
+
+test("verifyEmailTransport verifies SMTP connectivity and reports missing config issues", async () => {
+  const missingRes = await verifyEmailTransport({ BREVO_API_KEY: "xkeysib-1" });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.configured, false);
+  assert.ok(missingRes.issues.includes("Missing or invalid EMAIL_FROM_ADDRESS"));
+
+  let verified = false;
+  const okSmtp = await verifyEmailTransport(
+    {
+      SMTP_HOST: "smtp.example.com",
+      SMTP_USER: "pos@example.com",
+      SMTP_PASS: "secret",
+    },
+    {
+      createSmtpTransport: () => ({
+        async verify() {
+          verified = true;
+          return true;
+        },
+      }),
+    },
+  );
+  assert.equal(verified, true);
+  assert.equal(okSmtp.ok, true);
+  assert.equal(okSmtp.provider, "smtp");
 });
