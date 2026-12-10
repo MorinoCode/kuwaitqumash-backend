@@ -27,6 +27,7 @@
     "db:reset": "node scripts/cleanup-database.js && node scripts/seed-dummy-data.js",
     "db:indexes": "node scripts/add-database-indexes.js",
     "smoke:p0": "node scripts/smoke-test-p0.js",
+    "email:verify": "node scripts/verify-email.js",
     "db:refund-tables": "node scripts/add-refund-tables.js",
     "db:credit-note": "node scripts/add-credit-note-number.js",
     "fonts:amiri": "node scripts/download-amiri-font.js",

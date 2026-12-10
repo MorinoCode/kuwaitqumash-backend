@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import axios from "axios";
 import nodemailer from "nodemailer";
 import logger from "./logger.js";
@@ -9,11 +10,95 @@ import {
 const EMAIL_RE = /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/;
 const HEADER_INJECTION_RE = /[\r\n]/;
 const EMAIL_HTTP_TIMEOUT_MS = 15_000;
+const DEFAULT_MAX_RETRIES = 2;
 const MAX_MOCK_OUTBOX = 50;
+const TRANSIENT_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const TRANSIENT_NET_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ESOCKETTIMEDOUT",
+  "EPIPE",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+]);
+const TRANSIENT_SMTP_CODES = new Set([421, 450, 451, 452]);
 
 const mockOutbox = [];
 let smtpTransportCache = null;
 let smtpTransportKey = null;
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const sanitizeSenderName = (value, fallback = "Qummash POS") => {
+  const clean = String(value ?? "")
+    .replace(/[\r\n<>"]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean || fallback;
+};
+
+const parseMaxRetries = (env = process.env) => {
+  const raw = Number.parseInt(env?.EMAIL_MAX_RETRIES ?? "", 10);
+  if (Number.isNaN(raw)) return DEFAULT_MAX_RETRIES;
+  return Math.max(0, Math.min(3, raw));
+};
+
+const sanitizeHeaderValue = (value, fallback = "") => {
+  const clean = String(value ?? "").replace(/[\r\n]+/g, " ").trim();
+  return clean || fallback;
+};
+
+const isTransientEmailError = (err) => {
+  const httpStatus = err?.response?.status;
+  if (TRANSIENT_HTTP_STATUSES.has(httpStatus)) return true;
+  if (TRANSIENT_NET_CODES.has(err?.code)) return true;
+  if (TRANSIENT_SMTP_CODES.has(err?.responseCode)) return true;
+  return false;
+};
+
+const buildProviderError = (provider, err) => {
+  const httpStatus = err?.response?.status;
+  const rawBodyMsg =
+    err?.response?.data?.message ||
+    err?.response?.data?.error?.message ||
+    (typeof err?.response?.data?.error === "string" ? err.response.data.error : null);
+  const cleanMsg = rawBodyMsg
+    ? sanitizeHeaderValue(rawBodyMsg).slice(0, 300)
+    : err?.message || "Email provider request failed";
+  const wrapped = new Error(`${provider} delivery failed: ${cleanMsg}`);
+  wrapped.provider = provider;
+  wrapped.providerStatus = httpStatus || err?.responseCode || null;
+  wrapped.code = err?.code || "EMAIL_PROVIDER_ERROR";
+  if (httpStatus && httpStatus >= 400 && httpStatus < 500 && !TRANSIENT_HTTP_STATUSES.has(httpStatus)) {
+    wrapped.statusCode = 502;
+  }
+  return wrapped;
+};
+
+const withEmailRetry = async (fn, { maxRetries, sleep = defaultSleep, provider }) => {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (attempt < maxRetries && isTransientEmailError(err)) {
+        attempt += 1;
+        const delayMs = 350 * 2 ** (attempt - 1);
+        logger.warn("Transient email error; retrying", {
+          component: "email",
+          provider,
+          attempt,
+          maxRetries,
+          status: err?.response?.status || err?.responseCode || err?.code,
+        });
+        await sleep(delayMs);
+        continue;
+      }
+      throw buildProviderError(provider, err);
+    }
+  }
+};
 
 export const normalizeEmail = (value) => {
   if (value === null || value === undefined) return null;
@@ -37,11 +122,6 @@ export const escapeHtml = (value) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-const sanitizeHeaderValue = (value, fallback = "") => {
-  const clean = String(value ?? "").replace(/[\r\n]+/g, " ").trim();
-  return clean || fallback;
-};
-
 export const resolveEmailProvider = (env = process.env) => {
   const explicit = String(env.EMAIL_PROVIDER || "").trim().toLowerCase();
   if (explicit === "brevo" || explicit === "resend" || explicit === "smtp") {
@@ -59,10 +139,12 @@ export const resolveEmailProvider = (env = process.env) => {
 export const getEmailStatus = (env = process.env) => {
   const provider = resolveEmailProvider(env);
   if (!provider) {
+    const explicit = String(env.EMAIL_PROVIDER || "").trim().toLowerCase();
     return {
       configured: false,
       provider: null,
       from_address: null,
+      issues: explicit ? [`Unsupported EMAIL_PROVIDER="${explicit}"`] : ["No email provider configured"],
     };
   }
 
@@ -75,30 +157,33 @@ export const getEmailStatus = (env = process.env) => {
       configured: true,
       provider: "mock",
       from_address: fromAddress || "noreply@localhost.test",
+      issues: [],
     };
   }
 
+  const issues = [];
+  if (!isValidEmail(fromAddress)) {
+    issues.push("Missing or invalid EMAIL_FROM_ADDRESS");
+  }
+
   if (provider === "brevo") {
-    const configured = Boolean(env.BREVO_API_KEY?.trim() && isValidEmail(fromAddress));
-    return { configured, provider: "brevo", from_address: fromAddress };
+    if (!env.BREVO_API_KEY?.trim()) issues.push("Missing BREVO_API_KEY");
+    return { configured: issues.length === 0, provider: "brevo", from_address: fromAddress, issues };
   }
 
   if (provider === "resend") {
-    const configured = Boolean(env.RESEND_API_KEY?.trim() && isValidEmail(fromAddress));
-    return { configured, provider: "resend", from_address: fromAddress };
+    if (!env.RESEND_API_KEY?.trim()) issues.push("Missing RESEND_API_KEY");
+    return { configured: issues.length === 0, provider: "resend", from_address: fromAddress, issues };
   }
 
   if (provider === "smtp") {
-    const configured = Boolean(
-      env.SMTP_HOST?.trim() &&
-        env.SMTP_USER?.trim() &&
-        env.SMTP_PASS?.trim() &&
-        isValidEmail(fromAddress),
-    );
-    return { configured, provider: "smtp", from_address: fromAddress };
+    if (!env.SMTP_HOST?.trim()) issues.push("Missing SMTP_HOST");
+    if (!env.SMTP_USER?.trim()) issues.push("Missing SMTP_USER");
+    if (!env.SMTP_PASS?.trim()) issues.push("Missing SMTP_PASS");
+    return { configured: issues.length === 0, provider: "smtp", from_address: fromAddress, issues };
   }
 
-  return { configured: false, provider: null, from_address: null };
+  return { configured: false, provider: null, from_address: null, issues: ["Unsupported provider"] };
 };
 
 export const isEmailConfigured = (env = process.env) =>
@@ -118,7 +203,8 @@ const getSmtpTransporter = (env = process.env) => {
       : port === 465;
   const user = String(env.SMTP_USER || "").trim();
   const pass = String(env.SMTP_PASS || "").trim();
-  const key = `${host}:${port}:${secure}:${user}`;
+  const passDigest = crypto.createHash("sha256").update(pass).digest("hex").slice(0, 12);
+  const key = `${host}:${port}:${secure}:${user}:${passDigest}`;
 
   if (smtpTransportCache && smtpTransportKey === key) {
     return smtpTransportCache;
@@ -129,12 +215,32 @@ const getSmtpTransporter = (env = process.env) => {
     host,
     port,
     secure,
+    pool: true,
+    maxConnections: 3,
+    maxMessages: 100,
     auth: { user, pass },
     connectionTimeout: EMAIL_HTTP_TIMEOUT_MS,
     greetingTimeout: EMAIL_HTTP_TIMEOUT_MS,
     socketTimeout: EMAIL_HTTP_TIMEOUT_MS,
   });
   return smtpTransportCache;
+};
+
+export const verifyEmailTransport = async (
+  env = process.env,
+  { createSmtpTransport = null } = {},
+) => {
+  const status = getEmailStatus(env);
+  if (!status.configured) {
+    return { ok: false, ...status };
+  }
+  if (status.provider === "smtp") {
+    const transporter = createSmtpTransport
+      ? createSmtpTransport(env)
+      : getSmtpTransporter(env);
+    await transporter.verify();
+  }
+  return { ok: true, ...status };
 };
 
 const normalizeAttachments = (attachments = []) =>
@@ -158,7 +264,7 @@ const normalizeAttachments = (attachments = []) =>
  */
 export const sendEmail = async (
   { to, subject, html, text, replyTo, fromName, attachments = [] },
-  { env = process.env, httpClient = axios, createSmtpTransport = null } = {},
+  { env = process.env, httpClient = axios, createSmtpTransport = null, sleep = defaultSleep } = {},
 ) => {
   const recipient = normalizeEmail(to);
   if (!isValidEmail(recipient)) {
@@ -170,8 +276,9 @@ export const sendEmail = async (
 
   const status = getEmailStatus(env);
   if (!status.configured) {
+    const detail = status.issues?.length ? ` (${status.issues.join(", ")})` : "";
     const err = new Error(
-      "Email service is not configured on the server. Configure BREVO_API_KEY (or RESEND_API_KEY / SMTP) and EMAIL_FROM_ADDRESS.",
+      `Email service is not configured on the server${detail}. Configure BREVO_API_KEY (or RESEND_API_KEY / SMTP) and EMAIL_FROM_ADDRESS.`,
     );
     err.statusCode = 503;
     err.code = "EMAIL_NOT_CONFIGURED";
@@ -179,13 +286,14 @@ export const sendEmail = async (
   }
 
   const safeSubject = sanitizeHeaderValue(subject, "Invoice");
-  const senderName = sanitizeHeaderValue(
+  const senderName = sanitizeSenderName(
     fromName || env.EMAIL_FROM_NAME || "Qummash POS",
     "Qummash POS",
   );
   const senderEmail = status.from_address;
   const normalizedReplyTo = isValidEmail(replyTo) ? normalizeEmail(replyTo) : null;
   const normalizedAttachments = normalizeAttachments(attachments);
+  const maxRetries = parseMaxRetries(env);
 
   if (status.provider === "mock") {
     const messageId = `mock-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -227,17 +335,17 @@ export const sendEmail = async (
         : {}),
     };
 
-    const response = await httpClient.post(
-      "https://api.brevo.com/v3/smtp/email",
-      payload,
-      {
-        headers: {
-          "api-key": env.BREVO_API_KEY.trim(),
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        timeout: EMAIL_HTTP_TIMEOUT_MS,
-      },
+    const response = await withEmailRetry(
+      () =>
+        httpClient.post("https://api.brevo.com/v3/smtp/email", payload, {
+          headers: {
+            "api-key": env.BREVO_API_KEY.trim(),
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          timeout: EMAIL_HTTP_TIMEOUT_MS,
+        }),
+      { maxRetries, sleep, provider: "brevo" },
     );
 
     return {
@@ -266,13 +374,17 @@ export const sendEmail = async (
         : {}),
     };
 
-    const response = await httpClient.post("https://api.resend.com/emails", payload, {
-      headers: {
-        Authorization: `Bearer ${env.RESEND_API_KEY.trim()}`,
-        "Content-Type": "application/json",
-      },
-      timeout: EMAIL_HTTP_TIMEOUT_MS,
-    });
+    const response = await withEmailRetry(
+      () =>
+        httpClient.post("https://api.resend.com/emails", payload, {
+          headers: {
+            Authorization: `Bearer ${env.RESEND_API_KEY.trim()}`,
+            "Content-Type": "application/json",
+          },
+          timeout: EMAIL_HTTP_TIMEOUT_MS,
+        }),
+      { maxRetries, sleep, provider: "resend" },
+    );
 
     return {
       ok: true,
@@ -286,19 +398,23 @@ export const sendEmail = async (
     const transporter = createSmtpTransport
       ? createSmtpTransport(env)
       : getSmtpTransporter(env);
-    const info = await transporter.sendMail({
-      from: `"${senderName.replace(/"/g, "")}" <${senderEmail}>`,
-      to: recipient,
-      subject: safeSubject,
-      html,
-      text,
-      ...(normalizedReplyTo ? { replyTo: normalizedReplyTo } : {}),
-      attachments: normalizedAttachments.map((a) => ({
-        filename: a.filename,
-        content: a.content,
-        contentType: a.contentType,
-      })),
-    });
+    const info = await withEmailRetry(
+      () =>
+        transporter.sendMail({
+          from: `"${senderName}" <${senderEmail}>`,
+          to: recipient,
+          subject: safeSubject,
+          html,
+          text,
+          ...(normalizedReplyTo ? { replyTo: normalizedReplyTo } : {}),
+          attachments: normalizedAttachments.map((a) => ({
+            filename: a.filename,
+            content: a.content,
+            contentType: a.contentType,
+          })),
+        }),
+      { maxRetries, sleep, provider: "smtp" },
+    );
 
     return {
       ok: true,

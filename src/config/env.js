@@ -61,3 +61,54 @@ if (hasAnyR2 && !hasAllR2) {
 if (!hasAnyR2) {
   console.warn("[env] Cloudflare R2 is not configured: image uploads are disabled.");
 }
+
+const explicitEmailProvider = String(process.env.EMAIL_PROVIDER || "").trim().toLowerCase();
+const validEmailProviders =
+  process.env.NODE_ENV === "production"
+    ? ["brevo", "resend", "smtp"]
+    : ["brevo", "resend", "smtp", "mock"];
+const hasAnyEmailEnv = Boolean(
+  explicitEmailProvider ||
+    process.env.BREVO_API_KEY?.trim() ||
+    process.env.RESEND_API_KEY?.trim() ||
+    process.env.SMTP_HOST?.trim() ||
+    process.env.EMAIL_FROM_ADDRESS?.trim()
+);
+
+if (explicitEmailProvider && !validEmailProviders.includes(explicitEmailProvider)) {
+  console.warn(
+    `[env] Warning: Unsupported EMAIL_PROVIDER="${explicitEmailProvider}" for NODE_ENV=${process.env.NODE_ENV}.`
+  );
+} else if (hasAnyEmailEnv) {
+  const provider =
+    explicitEmailProvider ||
+    (process.env.BREVO_API_KEY?.trim()
+      ? "brevo"
+      : process.env.RESEND_API_KEY?.trim()
+        ? "resend"
+        : process.env.SMTP_HOST?.trim()
+          ? "smtp"
+          : "");
+  const missingEmail = [];
+  if (!provider) missingEmail.push("BREVO_API_KEY / RESEND_API_KEY / SMTP_HOST");
+  if (provider === "brevo" && !process.env.BREVO_API_KEY?.trim()) missingEmail.push("BREVO_API_KEY");
+  if (provider === "resend" && !process.env.RESEND_API_KEY?.trim()) missingEmail.push("RESEND_API_KEY");
+  if (provider === "smtp") {
+    if (!process.env.SMTP_HOST?.trim()) missingEmail.push("SMTP_HOST");
+    if (!process.env.SMTP_USER?.trim()) missingEmail.push("SMTP_USER");
+    if (!process.env.SMTP_PASS?.trim()) missingEmail.push("SMTP_PASS");
+  }
+  if (provider !== "mock" && provider !== "smtp" && !process.env.EMAIL_FROM_ADDRESS?.trim()) {
+    missingEmail.push("EMAIL_FROM_ADDRESS");
+  }
+  if (provider === "smtp" && !process.env.EMAIL_FROM_ADDRESS?.trim() && !process.env.SMTP_USER?.trim()) {
+    missingEmail.push("EMAIL_FROM_ADDRESS");
+  }
+  if (missingEmail.length > 0) {
+    console.warn(
+      `[env] Warning: Transactional email partially configured (missing: ${missingEmail.join(", ")}).`
+    );
+  }
+} else {
+  console.warn("[env] Transactional email is not configured: invoice & shift emails are disabled.");
+}

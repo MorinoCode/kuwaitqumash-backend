@@ -72,3 +72,20 @@ test("warns about a partially configured Cloudflare R2", async () => {
   });
   assert.match(child.stderr, /Cloudflare R2 storage partially configured/);
 });
+
+test("warns when transactional email is partially configured or invalid", async () => {
+  const partial = await runEnv({
+    SKIP_ENV_VALIDATION: "true",
+    EMAIL_PROVIDER: "brevo",
+    BREVO_API_KEY: "xkeysib-demo",
+    EMAIL_FROM_ADDRESS: "",
+  });
+  assert.match(partial.stderr, /Transactional email partially configured.*EMAIL_FROM_ADDRESS/);
+
+  const badProvider = await runEnv({
+    SKIP_ENV_VALIDATION: "true",
+    NODE_ENV: "production",
+    EMAIL_PROVIDER: "mock",
+  });
+  assert.match(badProvider.stderr, /Unsupported EMAIL_PROVIDER="mock"/);
+});
