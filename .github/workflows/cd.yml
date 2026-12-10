@@ -109,17 +109,50 @@ jobs:
           ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "mkdir -p $APP_DIR"
           scp $SSH_OPTS docker-compose.prod.yml "$ORACLE_USER@$ORACLE_HOST:$APP_DIR/docker-compose.prod.yml"
 
-          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s <<EOF
-            set -e
-            cd $APP_DIR
-            if [ ! -f .env ]; then
-              echo "ERROR: $APP_DIR/.env does not exist on Oracle server yet."
-              exit 1
+          printf '%s\n' "$GHCR_TOKEN" | ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+
+          # Upload remote deploy script instead of streaming bash via stdin, so interactive
+          # subcommands like `docker compose run` can never consume remaining deploy lines.
+          cat > /tmp/remote-deploy.sh <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd ~/kuwaitqumash-backend
+          if [ ! -f .env ]; then
+            echo "ERROR: ~/kuwaitqumash-backend/.env does not exist on Oracle server yet."
+            exit 1
+          fi
+          export BACKEND_IMAGE="$1"
+          docker compose -f docker-compose.prod.yml pull api migrate whatsapp-worker dashboard-worker pg-backup
+          docker compose -f docker-compose.prod.yml run --rm -T migrate </dev/null
+          docker compose -f docker-compose.prod.yml up -d --force-recreate --remove-orphans
+          docker image prune -f
+          docker compose -f docker-compose.prod.yml ps
+
+          # Verify live API container actually restarted with the newly deployed routes
+          READY=0
+          for i in $(seq 1 20); do
+            if docker compose -f docker-compose.prod.yml exec -T api node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" >/dev/null 2>&1; then
+              READY=1
+              break
             fi
-            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-            export BACKEND_IMAGE="$BACKEND_IMAGE"
-            docker compose -f docker-compose.prod.yml pull api migrate whatsapp-worker dashboard-worker pg-backup
-            docker compose -f docker-compose.prod.yml run --rm migrate
-            docker compose -f docker-compose.prod.yml up -d --remove-orphans
-            docker image prune -f
-          EOF
+            sleep 2
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: API container failed /health check after recreate"
+            docker compose -f docker-compose.prod.yml logs --tail=50 api
+            exit 1
+          fi
+          docker compose -f docker-compose.prod.yml exec -T api node -e "
+            Promise.all([
+              fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/accounting/statements').then(r => r.status),
+              fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/sales/shift-summary', { headers: { 'x-tenant-id': 'test' } }).then(r => r.status),
+            ]).then(([acct, shift]) => {
+              console.log('Post-deploy route check:', { acct, shift });
+              if (![400, 401].includes(acct) || shift !== 401) process.exit(1);
+            }).catch((e) => { console.error(e); process.exit(1); });
+          "
+          SCRIPT
+          sed -i 's/^          //' /tmp/remote-deploy.sh
+          chmod +x /tmp/remote-deploy.sh
+          scp $SSH_OPTS /tmp/remote-deploy.sh "$ORACLE_USER@$ORACLE_HOST:$APP_DIR/remote-deploy.sh"
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "bash $APP_DIR/remote-deploy.sh '$BACKEND_IMAGE'"
