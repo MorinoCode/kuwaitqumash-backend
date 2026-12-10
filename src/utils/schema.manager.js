@@ -199,14 +199,88 @@ export const createTenantSchema = async (tenantData, adminUserData) => {
  */
 export const ensureTenantMigrations = async (schema) => {
   try {
-    await sequelize.query(
-      `ALTER TABLE "${schema}".inventory_items
-       ADD COLUMN IF NOT EXISTS alert_dismissed_at TIMESTAMP WITH TIME ZONE`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".users
-       ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0`
-    );
+    // Ensure all legacy v1 tenant schemas (e.g. tenant_issacstore / tenant_yousef)
+    // receive every column introduced across models before queries or indexes touch them.
+    const additiveColumns = [
+      // branches
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS manager_id INTEGER`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS whatsapp_invoice_enabled BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS whatsapp_invoice_to_store_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS whatsapp_invoice_to_store_phone VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS email_invoice_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS email_invoice_to_store_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS email_invoice_to_store_address VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS logo_url VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".branches ADD COLUMN IF NOT EXISTS next_invoice_sequence INTEGER NOT NULL DEFAULT 1`,
+
+      // users
+      `ALTER TABLE IF EXISTS "${schema}".users ADD COLUMN IF NOT EXISTS branch_id INTEGER`,
+      `ALTER TABLE IF EXISTS "${schema}".users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE IF EXISTS "${schema}".users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0`,
+
+      // customers
+      `ALTER TABLE IF EXISTS "${schema}".customers ADD COLUMN IF NOT EXISTS email VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".customers ADD COLUMN IF NOT EXISTS gender VARCHAR(10) DEFAULT 'M'`,
+      `ALTER TABLE IF EXISTS "${schema}".customers ADD COLUMN IF NOT EXISTS address VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".customers ADD COLUMN IF NOT EXISTS notes TEXT`,
+      `ALTER TABLE IF EXISTS "${schema}".customers ADD COLUMN IF NOT EXISTS branch_id INTEGER`,
+
+      // inventory_items
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS rfid_tag VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS barcode VARCHAR(100)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS sku VARCHAR(64)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS item_name VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS item_name_ar VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS composition VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS pattern VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS color VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS width_cm NUMERIC(8, 2)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS unit VARCHAR(50) NOT NULL DEFAULT 'meter'`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS roll_length_m NUMERIC(12, 3)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS quantity INTEGER DEFAULT 1`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS min_stock_level NUMERIC(12, 3) NOT NULL DEFAULT 5`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS is_shared_all_branches BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS alert_dismissed_at TIMESTAMP WITH TIME ZONE`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS description TEXT`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS description_ar TEXT`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS country_of_origin VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".inventory_items ADD COLUMN IF NOT EXISTS created_by INTEGER`,
+
+      // invoices & invoice_items
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS total_meters NUMERIC(12, 3) NOT NULL DEFAULT 0`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS total_discount NUMERIC(15, 3) DEFAULT 0`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS notes TEXT`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS pdf_path VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMP WITH TIME ZONE`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS converted_at TIMESTAMP WITH TIME ZONE`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP WITH TIME ZONE`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS edited_by INTEGER`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS edit_reason TEXT`,
+      `ALTER TABLE IF EXISTS "${schema}".invoices ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb`,
+
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS quantity INTEGER NOT NULL DEFAULT 1`,
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS barcode VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS item_name_ar VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS fabric_type VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS color VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS unit VARCHAR(50) NOT NULL DEFAULT 'meter'`,
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS cost_per_meter_snapshot NUMERIC(15, 3) NOT NULL DEFAULT 0`,
+      `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS discount NUMERIC(15, 3) DEFAULT 0`,
+
+      // refunds & refund_items & payments
+      `ALTER TABLE IF EXISTS "${schema}".invoice_payments ADD COLUMN IF NOT EXISTS reference_number VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".refund_payments ADD COLUMN IF NOT EXISTS reference_number VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".refunds ADD COLUMN IF NOT EXISTS credit_note_number VARCHAR(255)`,
+      `ALTER TABLE IF EXISTS "${schema}".refunds ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'Completed'`,
+      `ALTER TABLE IF EXISTS "${schema}".refunds ADD COLUMN IF NOT EXISTS notes TEXT`,
+      `ALTER TABLE IF EXISTS "${schema}".refund_items ADD COLUMN IF NOT EXISTS quantity_refunded INTEGER NOT NULL DEFAULT 1`,
+      `ALTER TABLE IF EXISTS "${schema}".refund_items ADD COLUMN IF NOT EXISTS cost_per_meter_snapshot NUMERIC(15, 3) NOT NULL DEFAULT 0`,
+    ];
+
+    for (const sql of additiveColumns) {
+      await sequelize.query(sql);
+    }
+
     await sequelize.query(
       `CREATE TABLE IF NOT EXISTS "${schema}".customer_tags (
          id SERIAL PRIMARY KEY,
@@ -235,10 +309,6 @@ export const ensureTenantMigrations = async (schema) => {
        ON "${schema}".customer_tag_assignments (tag_id, customer_id)`
     );
     await sequelize.query(
-      `ALTER TABLE "${schema}".inventory_items
-       ADD COLUMN IF NOT EXISTS sku VARCHAR(64)`
-    );
-    await sequelize.query(
       `UPDATE "${schema}".inventory_items
        SET sku = LEFT(barcode, 64)
        WHERE sku IS NULL AND barcode IS NOT NULL AND barcode <> ''`
@@ -251,10 +321,6 @@ export const ensureTenantMigrations = async (schema) => {
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_branch_sku_unique
        ON "${schema}".inventory_items (branch_id, sku)
        WHERE sku IS NOT NULL`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".inventory_items
-       ADD COLUMN IF NOT EXISTS is_shared_all_branches BOOLEAN NOT NULL DEFAULT FALSE`
     );
     await sequelize.query(
       `CREATE TABLE IF NOT EXISTS "${schema}".inventory_item_branches (
@@ -314,50 +380,6 @@ export const ensureTenantMigrations = async (schema) => {
        ON "${schema}".stock_transfer_items (transfer_id)`
     );
     await sequelize.query(
-      `ALTER TABLE "${schema}".customers
-       ADD COLUMN IF NOT EXISTS email VARCHAR(255)`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".branches
-       ADD COLUMN IF NOT EXISTS email_invoice_enabled BOOLEAN NOT NULL DEFAULT FALSE`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".branches
-       ADD COLUMN IF NOT EXISTS email_invoice_to_store_enabled BOOLEAN NOT NULL DEFAULT FALSE`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".branches
-       ADD COLUMN IF NOT EXISTS email_invoice_to_store_address VARCHAR(255)`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".invoices
-       ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMP WITH TIME ZONE`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".invoices
-       ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP WITH TIME ZONE`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".invoices
-       ADD COLUMN IF NOT EXISTS edited_by INTEGER`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".invoices
-       ADD COLUMN IF NOT EXISTS edit_reason TEXT`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".invoices
-       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".invoices
-       ADD COLUMN IF NOT EXISTS converted_at TIMESTAMP WITH TIME ZONE`
-    );
-    await sequelize.query(
-      `ALTER TABLE "${schema}".refund_items
-       ADD COLUMN IF NOT EXISTS cost_per_meter_snapshot NUMERIC(15, 3) NOT NULL DEFAULT 0`
-    );
-    await sequelize.query(
       `UPDATE "${schema}".refund_items ri
        SET cost_per_meter_snapshot = COALESCE(it.cost_per_meter_snapshot, 0)
        FROM "${schema}".invoice_items it
@@ -376,10 +398,11 @@ export const ensureTenantMigrations = async (schema) => {
          AND COALESCE(NULLIF(item_snapshot->>'cost_per_meter', '')::numeric, 0) > 0`
     );
   } catch (error) {
-    logger.warn("Tenant migration failed", {
+    logger.error("Tenant migration failed", {
       component: "schema.manager",
       schema,
       error: error?.message,
     });
+    throw error;
   }
 };
