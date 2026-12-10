@@ -267,7 +267,8 @@ export const ensureTenantMigrations = async (schema) => {
       `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS cost_per_meter_snapshot NUMERIC(15, 3) NOT NULL DEFAULT 0`,
       `ALTER TABLE IF EXISTS "${schema}".invoice_items ADD COLUMN IF NOT EXISTS discount NUMERIC(15, 3) DEFAULT 0`,
 
-      // refunds & refund_items & payments
+      // refunds & refund_items & payments & custom_inventory_options
+      `ALTER TABLE IF EXISTS "${schema}".custom_inventory_options ADD COLUMN IF NOT EXISTS name_ar VARCHAR(100)`,
       `ALTER TABLE IF EXISTS "${schema}".invoice_payments ADD COLUMN IF NOT EXISTS reference_number VARCHAR(255)`,
       `ALTER TABLE IF EXISTS "${schema}".refund_payments ADD COLUMN IF NOT EXISTS reference_number VARCHAR(255)`,
       `ALTER TABLE IF EXISTS "${schema}".refunds ADD COLUMN IF NOT EXISTS credit_note_number VARCHAR(255)`,

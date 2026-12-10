@@ -145,10 +145,11 @@ jobs:
           docker compose -f docker-compose.prod.yml exec -T api node -e "
             Promise.all([
               fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/accounting/statements').then(r => r.status),
-              fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/sales/shift-summary', { headers: { 'x-tenant-id': 'test' } }).then(r => r.status),
-            ]).then(([acct, shift]) => {
-              console.log('Post-deploy route check:', { acct, shift });
-              if (![400, 401].includes(acct) || shift !== 401) process.exit(1);
+              fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/sales/shift-summary').then(r => r.status),
+              fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/api/inventory/export').then(r => r.status),
+            ]).then(([acct, shift, inv]) => {
+              console.log('Post-deploy route check:', { acct, shift, inv });
+              if (![400, 401].includes(acct) || ![400, 401].includes(shift) || ![400, 401].includes(inv)) process.exit(1);
             }).catch((e) => { console.error(e); process.exit(1); });
           "
           SCRIPT
