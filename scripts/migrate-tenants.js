@@ -29,44 +29,37 @@ import Refund from "../src/domains/sales/refund.model.js";
 import RefundItem from "../src/domains/sales/refund-item.model.js";
 import RefundPayment from "../src/domains/sales/refund-payment.model.js";
 
-const REQUIRED_TABLES = [
-  "branches",
-  "users",
-  "customers",
-  "customer_tags",
-  "customer_tag_assignments",
-  "inventory_items",
-  "inventory_item_branches",
-  "stock_transfers",
-  "stock_transfer_items",
-  "custom_inventory_options",
-  "invoices",
-  "invoice_items",
-  "invoice_payments",
-  "refunds",
-  "refund_items",
-  "refund_payments",
+const TENANT_MODELS = [
+  ["branches", Branch],
+  ["users", User],
+  ["customers", Customer],
+  ["customer_tags", CustomerTag],
+  ["customer_tag_assignments", CustomerTagAssignment],
+  ["inventory_items", InventoryItem],
+  ["inventory_item_branches", InventoryItemBranch],
+  ["stock_transfers", StockTransfer],
+  ["stock_transfer_items", StockTransferItem],
+  ["custom_inventory_options", CustomInventoryOption],
+  ["invoices", Invoice],
+  ["invoice_items", InvoiceItem],
+  ["invoice_payments", InvoicePayment],
+  ["refunds", Refund],
+  ["refund_items", RefundItem],
+  ["refund_payments", RefundPayment],
 ];
 
-const syncTenantTables = async (schema) => {
+const REQUIRED_TABLES = TENANT_MODELS.map(([tableName]) => tableName);
+
+const syncMissingTenantTables = async (schema, existingTables) => {
   await sequelize.query(`SET search_path TO "${schema}", public`);
   try {
-    await Branch.schema(schema).sync({ alter: false });
-    await User.schema(schema).sync({ alter: false });
-    await Customer.schema(schema).sync({ alter: false });
-    await CustomerTag.schema(schema).sync({ alter: false });
-    await CustomerTagAssignment.schema(schema).sync({ alter: false });
-    await InventoryItem.schema(schema).sync({ alter: false });
-    await InventoryItemBranch.schema(schema).sync({ alter: false });
-    await StockTransfer.schema(schema).sync({ alter: false });
-    await StockTransferItem.schema(schema).sync({ alter: false });
-    await CustomInventoryOption.schema(schema).sync({ alter: false });
-    await Invoice.schema(schema).sync({ alter: false });
-    await InvoiceItem.schema(schema).sync({ alter: false });
-    await InvoicePayment.schema(schema).sync({ alter: false });
-    await Refund.schema(schema).sync({ alter: false });
-    await RefundItem.schema(schema).sync({ alter: false });
-    await RefundPayment.schema(schema).sync({ alter: false });
+    // Only sync tables that do not yet exist; running Model.sync({ alter: false }) on
+    // legacy existing tables tries to create indexes on columns not added until ensureTenantMigrations().
+    for (const [tableName, Model] of TENANT_MODELS) {
+      if (!existingTables.has(tableName)) {
+        await Model.schema(schema).sync({ alter: false });
+      }
+    }
   } finally {
     await sequelize.query("SET search_path TO public");
   }
@@ -108,8 +101,8 @@ const run = async () => {
 
     await sequelize.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`);
 
-    const [tableCheck] = await sequelize.query(
-      `SELECT COUNT(*)::int AS table_count
+    const tableRows = await sequelize.query(
+      `SELECT table_name
        FROM information_schema.tables
        WHERE table_schema = $1
        AND table_name = ANY($2::text[])`,
@@ -119,15 +112,15 @@ const run = async () => {
       },
     );
 
-    const existingCount = tableCheck?.table_count || 0;
-    if (existingCount < REQUIRED_TABLES.length) {
+    const existingTables = new Set(tableRows.map((r) => r.table_name));
+    if (existingTables.size < REQUIRED_TABLES.length) {
       logger.info("Syncing missing tables for tenant", {
         component: "migrate-tenants",
         schema,
-        existingCount,
+        existingCount: existingTables.size,
         required: REQUIRED_TABLES.length,
       });
-      await syncTenantTables(schema);
+      await syncMissingTenantTables(schema, existingTables);
     }
 
     await ensureTenantMigrations(schema);
